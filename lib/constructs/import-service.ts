@@ -43,8 +43,8 @@ export class ImportService extends Construct {
       },
     });
 
-    contactsTable.grantWriteData(this.function);
-    recipientsTable.grantWriteData(this.function);
+    contactsTable.grantReadWriteData(this.function);
+    recipientsTable.grantReadWriteData(this.function);
     suppressionTable.grantReadData(this.function);
     listsTable.grantWriteData(this.function);
     listBucket.grantRead(this.function);

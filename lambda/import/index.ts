@@ -1,6 +1,6 @@
 import { S3Handler, S3Event } from 'aws-lambda';
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
-import { DynamoDBDocumentClient, BatchWriteCommand, GetCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, BatchWriteCommand, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { createHash } from 'crypto';
 import { parse } from 'csv-parse/sync';
@@ -99,6 +99,34 @@ async function isSuppressed(ctx: Context, emailHash: string): Promise<boolean> {
   return !!result.Item;
 }
 
+async function existingRecipientByEmailCampaign(ctx: Context, emailHash: string, campaignId: string): Promise<{ recipient_id: string } | null> {
+  const result = await docClient.send(
+    new QueryCommand({
+      TableName: ctx.recipientsTable,
+      IndexName: 'by-email-hash-campaign',
+      KeyConditionExpression: 'email_hash = :h AND campaign_id = :c',
+      ExpressionAttributeValues: { ':h': emailHash, ':c': campaignId },
+      Limit: 1,
+    }),
+  );
+  const item = result.Items?.[0];
+  return item ? { recipient_id: item.recipient_id as string } : null;
+}
+
+async function existingContactByEmail(ctx: Context, emailHash: string): Promise<{ contact_id: string } | null> {
+  const result = await docClient.send(
+    new QueryCommand({
+      TableName: ctx.contactsTable,
+      IndexName: 'by-email-hash',
+      KeyConditionExpression: 'email_hash = :h',
+      ExpressionAttributeValues: { ':h': emailHash },
+      Limit: 1,
+    }),
+  );
+  const item = result.Items?.[0];
+  return item ? { contact_id: item.contact_id as string } : null;
+}
+
 
 
 export const handler: S3Handler = async (event: S3Event) => {
@@ -165,26 +193,38 @@ export const handler: S3Handler = async (event: S3Event) => {
         continue;
       }
 
-      // Note: cross-import contact deduplication is currently skipped because the
-      // account SCP appears to deny Query on the contacts by-email-hash GSI. We
-      // dedupe within each CSV and rely on email_hash uniqueness later.
-      const contactId = ulid();
-      contactsBatch.push({
-        contact_id: contactId,
-        email_hash: emailHash,
-        email,
-        first_name: row.firstName || null,
-        last_name: row.lastName || null,
-        company: row.company || null,
-        title: row.title || null,
-        phone: row.phone || null,
-        city: row.city || null,
-        state: row.state || null,
-        provider,
-        first_seen_at: now,
-        updated_at: now,
-      });
-      results.contactsCreated++;
+      // Campaign-level recipient deduplication: skip if this email already has a recipient in this campaign
+      const existingRecipient = await existingRecipientByEmailCampaign(ctx, emailHash, ctx.defaultCampaignId);
+      if (existingRecipient) {
+        results.duplicates++;
+        console.log(`Row ${idx + 1}: duplicate recipient for campaign ${ctx.defaultCampaignId}: ${email}`);
+        continue;
+      }
+
+      // Cross-batch contact deduplication: reuse existing contact by email hash
+      let existingContact = await existingContactByEmail(ctx, emailHash);
+      let contactId: string;
+      if (!existingContact) {
+        contactId = ulid();
+        contactsBatch.push({
+          contact_id: contactId,
+          email_hash: emailHash,
+          email,
+          first_name: row.firstName || null,
+          last_name: row.lastName || null,
+          company: row.company || null,
+          title: row.title || null,
+          phone: row.phone || null,
+          city: row.city || null,
+          state: row.state || null,
+          provider,
+          first_seen_at: now,
+          updated_at: now,
+        });
+        results.contactsCreated++;
+      } else {
+        contactId = existingContact.contact_id;
+      }
 
       recipientsBatch.push({
         campaign_id: ctx.defaultCampaignId,
