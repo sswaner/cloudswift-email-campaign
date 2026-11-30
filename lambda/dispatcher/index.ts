@@ -1,4 +1,4 @@
-import { DynamoDBDocumentClient, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, QueryCommand, UpdateCommand, GetCommand } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { SESv2Client, SendEmailCommand, SendEmailCommandInput } from '@aws-sdk/client-sesv2';
 import { createSecureToken, generateMailtoToken } from '../../lib/tokens';
@@ -14,12 +14,22 @@ interface Context {
   recipientsTable: string;
   unsubTokensTable: string;
   contactsTable: string;
+  campaignsTable: string;
   domainId: string;
   maxPerInvocation: number;
   sendWindowTimezone: string;
   sendWindowStart: string;
   sendWindowEnd: string;
   sendWindowDays: number[];
+}
+
+interface CampaignTemplate {
+  subject: string;
+  text: string;
+  html: string;
+  from_address?: string;
+  reply_to?: string;
+  configuration_set_name?: string;
 }
 
 function getContext(): Context {
@@ -30,6 +40,7 @@ function getContext(): Context {
     recipientsTable: requireEnv('RECIPIENTS_TABLE'),
     unsubTokensTable: requireEnv('UNSUB_TOKENS_TABLE'),
     contactsTable: requireEnv('CONTACTS_TABLE'),
+    campaignsTable: requireEnv('CAMPAIGNS_TABLE'),
     domainId: requireEnv('DOMAIN_ID'),
     maxPerInvocation: parseInt(process.env.MAX_PER_INVOCATION || '1', 10),
     sendWindowTimezone: process.env.SEND_WINDOW_TIMEZONE || 'America/Detroit',
@@ -75,36 +86,72 @@ async function fetchQueuedRecipients(ctx: Context, limit: number) {
   return result.Items || [];
 }
 
-function buildEmailBody(ctx: Context, recipient: Record<string, unknown>, token: string, mailtoToken: string): { text: string; html: string } {
-  const email = recipient.email as string;
-  const maskedEmail = email.replace(/(.{2}).+(@.+)/, '$1***$2');
+async function fetchContact(ctx: Context, contactId: string): Promise<Record<string, unknown> | null> {
+  const result = await docClient.send(
+    new GetCommand({
+      TableName: ctx.contactsTable,
+      Key: { contact_id: contactId },
+    }),
+  );
+  return result.Item || null;
+}
+
+async function fetchCampaignTemplate(ctx: Context, campaignId: string): Promise<CampaignTemplate> {
+  const result = await docClient.send(
+    new GetCommand({
+      TableName: ctx.campaignsTable,
+      Key: { campaign_id: campaignId },
+    }),
+  );
+  const template = result.Item?.template as CampaignTemplate | undefined;
+  if (template?.subject && (template.text || template.html)) {
+    return template;
+  }
+  // Default fallback template
+  return {
+    subject: 'A quick question from Lexara',
+    text: `Hi there,\n\nThis is a message from Lexara.\n\nUnsubscribe: {{unsubscribe_url}}\n`,
+    html: `<p>Hi there,</p><p>This is a message from Lexara.</p><p><a href="{{unsubscribe_url}}">Unsubscribe</a></p>`,
+  };
+}
+
+function renderTemplate(template: string, vars: Record<string, string>): string {
+  // Support {{key|fallback}} syntax
+  return template.replace(/\{\{(\w+)(?:\|([^}]+))?\}\}/g, (_match, key, fallback) => {
+    return vars[key] ?? fallback ?? '';
+  });
+}
+
+function buildEmailBody(
+  template: CampaignTemplate,
+  contact: Record<string, unknown> | null,
+  recipient: Record<string, unknown>,
+  token: string,
+  mailtoToken: string,
+): { subject: string; text: string; html: string } {
   const unsubUrl = `https://${process.env.UNSUB_DOMAIN || 'unsub.lexara.vip'}/p/${token}`;
   const oneClickUrl = `https://${process.env.UNSUB_DOMAIN || 'unsub.lexara.vip'}/u/${token}`;
   const mailtoAddr = `u-${mailtoToken}@${process.env.OPTOUT_DOMAIN || 'optout.lexara.vip'}`;
 
-  const text = `Hi there,
+  const vars: Record<string, string> = {
+    email: (recipient.email as string) || '',
+    first_name: (contact?.first_name as string) || '',
+    last_name: (contact?.last_name as string) || '',
+    company: (contact?.company as string) || '',
+    title: (contact?.title as string) || '',
+    city: (contact?.city as string) || '',
+    state: (contact?.state as string) || '',
+    phone: (contact?.phone as string) || '',
+    unsubscribe_url: unsubUrl,
+    oneclick_url: oneClickUrl,
+    mailto_unsubscribe: mailtoAddr,
+  };
 
-This is a test campaign message from Lexara.
-
-Unsubscribe: ${unsubUrl}
-Or reply to ${mailtoAddr} with subject "Unsubscribe".
-
-Lexara
-500 W. Hickman #318, Waukee, IA 50263
-`;
-
-  const html = `<!doctype html>
-<html><body>
-<p>Hi there,</p>
-<p>This is a test campaign message from Lexara.</p>
-<p><a href="${unsubUrl}">Unsubscribe</a></p>
-<p style="font-size:12px;color:#666;">
-  You are receiving this because ${maskedEmail} is on our mailing list.<br>
-  Lexara · 500 W. Hickman #318, Waukee, IA 50263
-</p>
-</body></html>`;
-
-  return { text, html };
+  return {
+    subject: renderTemplate(template.subject, vars),
+    text: renderTemplate(template.text, vars),
+    html: renderTemplate(template.html, vars),
+  };
 }
 
 async function sendOne(ctx: Context, recipient: Record<string, unknown>, keys: Record<string, Buffer>): Promise<{ messageId?: string; error?: string }> {
@@ -113,6 +160,11 @@ async function sendOne(ctx: Context, recipient: Record<string, unknown>, keys: R
   const contactId = recipient.contact_id as string;
   const email = recipient.email as string;
   const emailHash = recipient.email_hash as string;
+
+  const [contact, template] = await Promise.all([
+    fetchContact(ctx, contactId),
+    fetchCampaignTemplate(ctx, campaignId),
+  ]);
 
   const mailtoToken = generateMailtoToken();
   const { token: secureToken } = createSecureToken(keys, campaignId, contactId, recipientId);
@@ -135,15 +187,16 @@ async function sendOne(ctx: Context, recipient: Record<string, unknown>, keys: R
     }),
   );
 
-  const { text, html } = buildEmailBody(ctx, recipient, secureToken, mailtoToken);
+  const { subject, text, html } = buildEmailBody(template, contact, recipient, secureToken, mailtoToken);
 
   const input: SendEmailCommandInput = {
-    FromEmailAddress: ctx.fromAddress,
+    FromEmailAddress: template.from_address || ctx.fromAddress,
+    ReplyToAddresses: template.reply_to ? [template.reply_to] : [ctx.replyToAddress],
     Destination: { ToAddresses: [email] },
-    ConfigurationSetName: ctx.configurationSetName,
+    ConfigurationSetName: template.configuration_set_name || ctx.configurationSetName,
     Content: {
       Simple: {
-        Subject: { Data: 'Test campaign from Lexara' },
+        Subject: { Data: subject },
         Body: { Text: { Data: text }, Html: { Data: html } },
         Headers: [
           { Name: 'List-Unsubscribe', Value: `<mailto:${mailtoToken}@${process.env.OPTOUT_DOMAIN || 'optout.lexara.vip'}?subject=Unsubscribe>, <https://${process.env.UNSUB_DOMAIN || 'unsub.lexara.vip'}/u/${secureToken}>` },

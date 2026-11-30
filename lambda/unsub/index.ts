@@ -109,13 +109,68 @@ function page(title: string, body: string): string {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>${title}</title>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; max-width: 600px; margin: 60px auto; padding: 0 20px; line-height: 1.5; }
-    button { padding: 12px 24px; font-size: 16px; cursor: pointer; }
-    .reason { margin: 16px 0; }
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+      background: #f7f7f7;
+      color: #1a1a1a;
+      margin: 0;
+      padding: 40px 20px;
+      line-height: 1.6;
+    }
+    .card {
+      background: #ffffff;
+      max-width: 520px;
+      margin: 0 auto;
+      padding: 40px;
+      border-radius: 16px;
+      box-shadow: 0 4px 24px rgba(0,0,0,0.06);
+    }
+    .logo { font-size: 26px; font-weight: 800; color: #111; margin-bottom: 24px; letter-spacing: -0.5px; }
+    h1 { font-size: 22px; margin: 0 0 16px; }
+    p { margin: 0 0 16px; }
+    p.muted { color: #666; font-size: 14px; }
+    form { margin-top: 24px; }
+    label { display: block; margin-bottom: 8px; font-weight: 500; }
+    select, input[type="email"] {
+      width: 100%;
+      padding: 12px 14px;
+      font-size: 15px;
+      border: 1px solid #d4d4d4;
+      border-radius: 8px;
+      background: #fff;
+      margin-bottom: 20px;
+    }
+    button {
+      background: #111;
+      color: #fff;
+      border: none;
+      padding: 14px 28px;
+      font-size: 15px;
+      font-weight: 600;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    button:hover { background: #333; }
+    a { color: #0066cc; }
+    .footer {
+      margin-top: 32px;
+      padding-top: 24px;
+      border-top: 1px solid #eee;
+      font-size: 13px;
+      color: #777;
+    }
   </style>
 </head>
 <body>
-  ${body}
+  <div class="card">
+    <div class="logo">Lexara</div>
+    ${body}
+    <div class="footer">
+      Lexara · 500 W. Hickman #318, Waukee, IA 50263
+    </div>
+  </div>
 </body>
 </html>`;
 }
