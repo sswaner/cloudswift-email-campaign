@@ -1,10 +1,12 @@
 import { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
+import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
 import { DynamoDBDocumentClient, GetCommand, QueryCommand, ScanCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { createHash } from 'crypto';
 import { ulid } from 'ulidx';
 
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const secretsClient = new SecretsManagerClient({});
 
 interface Context {
   campaignsTable: string;
@@ -38,6 +40,33 @@ function jsonResponse(statusCode: number, body: unknown): APIGatewayProxyResultV
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   };
+}
+
+let cachedKey: string | undefined;
+let cacheTime = 0;
+const CACHE_TTL_MS = 5 * 60 * 1000;
+
+async function getExpectedApiKey(): Promise<string> {
+  const secretArn = process.env.ADMIN_API_KEY_SECRET_ARN;
+  if (!secretArn) throw new Error('ADMIN_API_KEY_SECRET_ARN not set');
+  const now = Date.now();
+  if (cachedKey && now - cacheTime < CACHE_TTL_MS) return cachedKey;
+  const response = await secretsClient.send(new GetSecretValueCommand({ SecretId: secretArn }));
+  if (!response.SecretString) throw new Error('Admin API key secret is empty');
+  cachedKey = response.SecretString;
+  cacheTime = now;
+  return cachedKey;
+}
+
+async function authorize(event: APIGatewayProxyEventV2): Promise<boolean> {
+  const provided = event.headers?.['x-api-key'] || event.headers?.['X-API-Key'];
+  if (!provided) return false;
+  try {
+    return provided === await getExpectedApiKey();
+  } catch (err) {
+    console.error('Auth error:', err);
+    return false;
+  }
 }
 
 function hashEmail(email: string): string {
@@ -109,15 +138,17 @@ async function updateCampaignState(ctx: Context, campaignId: string, body: Recor
   values[':now'] = new Date().toISOString();
   updates.push('updated_at = :now');
 
-  await docClient.send(
-    new UpdateCommand({
-      TableName: ctx.campaignsTable,
-      Key: { campaign_id: campaignId },
-      UpdateExpression: 'SET ' + updates.join(', '),
-      ExpressionAttributeNames: names,
-      ExpressionAttributeValues: values,
-    }),
-  );
+  const updateInput: any = {
+    TableName: ctx.campaignsTable,
+    Key: { campaign_id: campaignId },
+    UpdateExpression: 'SET ' + updates.join(', '),
+    ExpressionAttributeValues: values,
+  };
+  if (Object.keys(names).length > 0) {
+    updateInput.ExpressionAttributeNames = names;
+  }
+
+  await docClient.send(new UpdateCommand(updateInput));
   return jsonResponse(200, { campaign_id: campaignId, updated: true });
 }
 
@@ -195,6 +226,10 @@ async function getBatchMetrics(ctx: Context, campaignId: string, batchId: string
 }
 
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
+  if (!await authorize(event)) {
+    return jsonResponse(401, { error: 'Unauthorized' });
+  }
+
   const ctx = getContext();
   const method = event.requestContext.http.method;
   const path = event.rawPath || '';
