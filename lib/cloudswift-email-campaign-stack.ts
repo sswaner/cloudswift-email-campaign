@@ -6,6 +6,7 @@ import { SesFoundation } from './constructs/ses-foundation';
 import { UnsubscribeService } from './constructs/unsubscribe-service';
 import { Dispatcher } from './constructs/dispatcher';
 import { ImportService } from './constructs/import-service';
+import { EventPipeline } from './constructs/event-pipeline';
 
 export class CloudswiftEmailCampaignStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
@@ -17,7 +18,7 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
     const dataLayer = new DataLayer(this, 'DataLayer', { config });
 
     // SES foundation: identity, config set, event destinations
-    new SesFoundation(this, 'SesFoundation', {
+    const sesFoundation = new SesFoundation(this, 'SesFoundation', {
       config,
       eventBucket: dataLayer.eventBucket,
     });
@@ -53,6 +54,15 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
       contactsTable: dataLayer.contactsTable,
       tokenKeysSecretArn: unsubscribeService.tokenKeysSecret.secretArn,
       domainId: 'michigan-bar-2026', // TODO: make dynamic per campaign
+    });
+
+    // Event pipeline: SES events → Firehose → S3 + bounce/complaint suppression
+    new EventPipeline(this, 'EventPipeline', {
+      config,
+      deliveryStream: sesFoundation.deliveryStream,
+      recipientsTable: dataLayer.recipientsTable,
+      suppressionTable: dataLayer.suppressionTable,
+      subscriptionLedgerTable: dataLayer.subscriptionLedgerTable,
     });
 
     // Tags

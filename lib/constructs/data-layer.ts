@@ -120,6 +120,10 @@ export class DataLayer extends Construct {
       partitionKey: { name: 'campaign_id', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'status', type: dynamodb.AttributeType.STRING },
     });
+    this.recipientsTable.addGlobalSecondaryIndex({
+      indexName: 'by-message-id',
+      partitionKey: { name: 'ses_message_id', type: dynamodb.AttributeType.STRING },
+    });
 
     this.suppressionTable = new dynamodb.Table(this, 'Suppression', {
       ...tableDefaults,
