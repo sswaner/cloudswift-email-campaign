@@ -5,6 +5,7 @@ import { DataLayer } from './constructs/data-layer';
 import { SesFoundation } from './constructs/ses-foundation';
 import { UnsubscribeService } from './constructs/unsubscribe-service';
 import { Dispatcher } from './constructs/dispatcher';
+import { ImportService } from './constructs/import-service';
 
 export class CloudswiftEmailCampaignStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
@@ -31,6 +32,17 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
       recipientsTable: dataLayer.recipientsTable,
       suppressionTable: dataLayer.suppressionTable,
       subscriptionLedgerTable: dataLayer.subscriptionLedgerTable,
+    });
+
+    // Import service: CSV upload → contacts + recipients
+    new ImportService(this, 'ImportService', {
+      config,
+      listBucket: dataLayer.listBucket,
+      contactsTable: dataLayer.contactsTable,
+      recipientsTable: dataLayer.recipientsTable,
+      suppressionTable: dataLayer.suppressionTable,
+      listsTable: dataLayer.listsTable,
+      defaultCampaignId: 'michigan-bar-2026',
     });
 
     // Dispatcher: paced sending
