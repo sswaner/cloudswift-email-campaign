@@ -25,7 +25,7 @@ async function main() {
         from_address: 'Amy, Lexara <amy@lexara.vip>',
         reply_to: 'amy@lexara.com',
         configuration_set_name: 'lexara-bulk',
-        status: 'ACTIVE',
+        status: 'RUNNING',
         created_at: now,
         updated_at: now,
         template: {

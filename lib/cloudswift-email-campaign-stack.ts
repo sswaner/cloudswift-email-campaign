@@ -7,6 +7,7 @@ import { UnsubscribeService } from './constructs/unsubscribe-service';
 import { Dispatcher } from './constructs/dispatcher';
 import { ImportService } from './constructs/import-service';
 import { EventPipeline } from './constructs/event-pipeline';
+import { AdminService } from './constructs/admin-service';
 
 export class CloudswiftEmailCampaignStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
@@ -63,6 +64,17 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
       eventTopic: sesFoundation.eventTopic,
       eventBucket: dataLayer.eventBucket,
       recipientsTable: dataLayer.recipientsTable,
+      suppressionTable: dataLayer.suppressionTable,
+      subscriptionLedgerTable: dataLayer.subscriptionLedgerTable,
+    });
+
+    // Admin API for Claude / external management
+    new AdminService(this, 'AdminService', {
+      config,
+      campaignsTable: dataLayer.campaignsTable,
+      recipientsTable: dataLayer.recipientsTable,
+      contactsTable: dataLayer.contactsTable,
+      listsTable: dataLayer.listsTable,
       suppressionTable: dataLayer.suppressionTable,
       subscriptionLedgerTable: dataLayer.subscriptionLedgerTable,
     });

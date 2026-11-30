@@ -32,6 +32,13 @@ interface CampaignTemplate {
   configuration_set_name?: string;
 }
 
+interface CampaignState {
+  status: string;
+  paused: boolean;
+  send_rate_per_minute: number;
+  template: CampaignTemplate;
+}
+
 function getContext(): Context {
   return {
     fromAddress: requireEnv('FROM_ADDRESS'),
@@ -96,22 +103,24 @@ async function fetchContact(ctx: Context, contactId: string): Promise<Record<str
   return result.Item || null;
 }
 
-async function fetchCampaignTemplate(ctx: Context, campaignId: string): Promise<CampaignTemplate> {
+async function fetchCampaign(ctx: Context, campaignId: string): Promise<CampaignState> {
   const result = await docClient.send(
     new GetCommand({
       TableName: ctx.campaignsTable,
       Key: { campaign_id: campaignId },
     }),
   );
-  const template = result.Item?.template as CampaignTemplate | undefined;
-  if (template?.subject && (template.text || template.html)) {
-    return template;
-  }
-  // Default fallback template
-  return {
+  const item = result.Item;
+  const template = (item?.template as CampaignTemplate) || {
     subject: 'A quick question from Lexara',
     text: `Hi there,\n\nThis is a message from Lexara.\n\nUnsubscribe: {{unsubscribe_url}}\n`,
     html: `<p>Hi there,</p><p>This is a message from Lexara.</p><p><a href="{{unsubscribe_url}}">Unsubscribe</a></p>`,
+  };
+  return {
+    status: (item?.status as string) || 'DRAFT',
+    paused: (item?.paused as boolean) ?? false,
+    send_rate_per_minute: (item?.send_rate_per_minute as number) || 60,
+    template,
   };
 }
 
@@ -161,10 +170,11 @@ async function sendOne(ctx: Context, recipient: Record<string, unknown>, keys: R
   const email = recipient.email as string;
   const emailHash = recipient.email_hash as string;
 
-  const [contact, template] = await Promise.all([
+  const [contact, campaign] = await Promise.all([
     fetchContact(ctx, contactId),
-    fetchCampaignTemplate(ctx, campaignId),
+    fetchCampaign(ctx, campaignId),
   ]);
+  const template = campaign.template;
 
   const mailtoToken = generateMailtoToken();
   const { token: secureToken } = createSecureToken(keys, campaignId, contactId, recipientId);
@@ -187,13 +197,13 @@ async function sendOne(ctx: Context, recipient: Record<string, unknown>, keys: R
     }),
   );
 
-  const { subject, text, html } = buildEmailBody(template, contact, recipient, secureToken, mailtoToken);
+  const { subject, text, html } = buildEmailBody(campaign.template, contact, recipient, secureToken, mailtoToken);
 
   const input: SendEmailCommandInput = {
-    FromEmailAddress: template.from_address || ctx.fromAddress,
-    ReplyToAddresses: template.reply_to ? [template.reply_to] : [ctx.replyToAddress],
+    FromEmailAddress: campaign.template.from_address || ctx.fromAddress,
+    ReplyToAddresses: campaign.template.reply_to ? [campaign.template.reply_to] : [ctx.replyToAddress],
     Destination: { ToAddresses: [email] },
-    ConfigurationSetName: template.configuration_set_name || ctx.configurationSetName,
+    ConfigurationSetName: campaign.template.configuration_set_name || ctx.configurationSetName,
     Content: {
       Simple: {
         Subject: { Data: subject },
@@ -243,8 +253,17 @@ export async function handler(): Promise<{ sent: number; failed: number; skipped
     return { sent: 0, failed: 0, skipped: 0 };
   }
 
+  const campaign = await fetchCampaign(ctx, ctx.domainId);
+  if (campaign.status !== 'RUNNING' || campaign.paused) {
+    console.log(`Campaign ${ctx.domainId} not running (status=${campaign.status}, paused=${campaign.paused}); skipping.`);
+    return { sent: 0, failed: 0, skipped: 0 };
+  }
+
+  // Respect campaign send rate: max per invocation = rate per minute (since scheduler runs once per minute)
+  const maxPerInvocation = Math.max(1, Math.min(campaign.send_rate_per_minute, ctx.maxPerInvocation));
+
   const keys = await loadTokenKeys();
-  const recipients = await fetchQueuedRecipients(ctx, ctx.maxPerInvocation);
+  const recipients = await fetchQueuedRecipients(ctx, maxPerInvocation);
   if (recipients.length === 0) {
     console.log('No queued recipients.');
     return { sent: 0, failed: 0, skipped: 0 };
