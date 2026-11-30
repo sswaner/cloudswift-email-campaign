@@ -1,6 +1,7 @@
 import * as cdk from 'aws-cdk-lib';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as lambda from 'aws-cdk-lib/aws-lambda-nodejs';
+import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as apigwv2 from 'aws-cdk-lib/aws-apigatewayv2';
 import * as apigwv2int from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 
@@ -20,10 +21,20 @@ export interface AdminServiceProps {
 export class AdminService extends Construct {
   public readonly api: apigwv2.HttpApi;
   public readonly function: lambda.NodejsFunction;
+  public readonly apiKeySecret: secretsmanager.Secret;
 
   constructor(scope: Construct, id: string, props: AdminServiceProps) {
     super(scope, id);
     const { config, campaignsTable, recipientsTable, contactsTable, listsTable, suppressionTable, subscriptionLedgerTable } = props;
+
+    this.apiKeySecret = new secretsmanager.Secret(this, 'AdminApiKey', {
+      description: 'API key for Lexara admin API',
+      generateSecretString: {
+        excludePunctuation: true,
+        includeSpace: false,
+        passwordLength: 48,
+      },
+    });
 
     this.function = new lambda.NodejsFunction(this, 'AdminFunction', {
       entry: 'lambda/admin/index.ts',
@@ -41,6 +52,7 @@ export class AdminService extends Construct {
         DEFAULT_FROM_ADDRESS: `${config.fromDisplayName} <${config.fromLocalPart}@${config.domain}>`,
         DEFAULT_REPLY_TO: config.replyToAddress,
         DEFAULT_CONFIG_SET: config.configurationSetName,
+        ADMIN_API_KEY_SECRET_ARN: this.apiKeySecret.secretArn,
       },
       bundling: {
         minify: true,
@@ -56,14 +68,14 @@ export class AdminService extends Construct {
     suppressionTable.grantReadData(this.function);
     subscriptionLedgerTable.grantReadData(this.function);
 
+    this.apiKeySecret.grantRead(this.function);
+
     this.api = new apigwv2.HttpApi(this, 'AdminApi', {
       apiName: `${config.tenantName}-admin-api`,
       defaultIntegration: new apigwv2int.HttpLambdaIntegration('AdminIntegration', this.function),
     });
 
-    // TODO: add Lambda authorizer or API key auth before production use
-
     new cdk.CfnOutput(this, 'AdminApiEndpoint', { value: this.api.apiEndpoint });
-    new cdk.CfnOutput(this, 'AdminApiKeyNote', { value: 'Create an API key in API Gateway and share it with the Claude app' });
+    new cdk.CfnOutput(this, 'AdminApiKeySecretArn', { value: this.apiKeySecret.secretArn });
   }
 }
