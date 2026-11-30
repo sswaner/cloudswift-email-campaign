@@ -1,15 +1,16 @@
 import * as cdk from 'aws-cdk-lib';
-import * as firehose from 'aws-cdk-lib/aws-kinesisfirehose';
-import * as events from 'aws-cdk-lib/aws-events';
-import * as targets from 'aws-cdk-lib/aws-events-targets';
-import * as lambda from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as lambda from 'aws-cdk-lib/aws-lambda-nodejs';
+import * as s3 from 'aws-cdk-lib/aws-s3';
+import * as sns from 'aws-cdk-lib/aws-sns';
+import * as snsSubscriptions from 'aws-cdk-lib/aws-sns-subscriptions';
 import { Construct } from 'constructs';
 import { EmailCampaignConfig } from '../config';
 
 export interface EventPipelineProps {
   config: EmailCampaignConfig;
-  deliveryStream: firehose.CfnDeliveryStream;
+  eventTopic: sns.ITopic;
+  eventBucket: s3.IBucket;
   recipientsTable: dynamodb.ITable;
   suppressionTable: dynamodb.ITable;
   subscriptionLedgerTable: dynamodb.ITable;
@@ -18,20 +19,9 @@ export interface EventPipelineProps {
 export class EventPipeline extends Construct {
   constructor(scope: Construct, id: string, props: EventPipelineProps) {
     super(scope, id);
-    const { config, deliveryStream, recipientsTable, suppressionTable, subscriptionLedgerTable } = props;
+    const { config, eventTopic, eventBucket, recipientsTable, suppressionTable, subscriptionLedgerTable } = props;
 
-    // EventBridge rule: all SES events → Firehose
-    new events.Rule(this, 'SesEventsToFirehoseRule', {
-      ruleName: `${config.tenantName}-ses-events-to-firehose`,
-      description: 'Route SES send/bounce/complaint/delivery events to Firehose',
-      eventPattern: {
-        source: ['aws.ses'],
-        detailType: ['SES Email Event'],
-      },
-      targets: [new targets.KinesisFirehoseStream(deliveryStream)],
-    });
-
-    // Lambda: auto-suppress on bounce/complaint
+    // Lambda: process SES events from SNS, update recipient status, write event lake
     const eventProcessor = new lambda.NodejsFunction(this, 'EventProcessorFunction', {
       entry: 'lambda/events/index.ts',
       handler: 'handler',
@@ -42,6 +32,8 @@ export class EventPipeline extends Construct {
         SUPPRESSION_TABLE: suppressionTable.tableName,
         RECIPIENTS_TABLE: recipientsTable.tableName,
         SUBSCRIPTION_LEDGER_TABLE: subscriptionLedgerTable.tableName,
+        EVENT_BUCKET: eventBucket.bucketName,
+        TENANT_NAME: config.tenantName,
       },
       bundling: {
         minify: true,
@@ -53,19 +45,8 @@ export class EventPipeline extends Construct {
     suppressionTable.grantWriteData(eventProcessor);
     recipientsTable.grantReadWriteData(eventProcessor);
     subscriptionLedgerTable.grantWriteData(eventProcessor);
+    eventBucket.grantWrite(eventProcessor);
 
-    // EventBridge rule: bounces and complaints → Lambda
-    new events.Rule(this, 'BounceComplaintRule', {
-      ruleName: `${config.tenantName}-bounce-complaint-suppression`,
-      description: 'Auto-suppress recipients on bounce or complaint',
-      eventPattern: {
-        source: ['aws.ses'],
-        detailType: ['SES Email Event'],
-        detail: {
-          eventType: ['Bounce', 'Complaint'],
-        },
-      },
-      targets: [new targets.LambdaFunction(eventProcessor)],
-    });
+    eventTopic.addSubscription(new snsSubscriptions.LambdaSubscription(eventProcessor));
   }
 }

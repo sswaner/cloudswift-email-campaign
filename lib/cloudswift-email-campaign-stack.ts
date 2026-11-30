@@ -57,10 +57,11 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
       domainId: 'michigan-bar-2026', // TODO: make dynamic per campaign
     });
 
-    // Event pipeline: SES events → Firehose → S3 + bounce/complaint suppression
+    // Event pipeline: SES events → SNS → Lambda → S3 event lake + status updates
     new EventPipeline(this, 'EventPipeline', {
       config,
-      deliveryStream: sesFoundation.deliveryStream,
+      eventTopic: sesFoundation.eventTopic,
+      eventBucket: dataLayer.eventBucket,
       recipientsTable: dataLayer.recipientsTable,
       suppressionTable: dataLayer.suppressionTable,
       subscriptionLedgerTable: dataLayer.subscriptionLedgerTable,

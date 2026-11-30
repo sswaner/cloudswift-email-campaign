@@ -1,6 +1,6 @@
 import * as cdk from 'aws-cdk-lib';
 import * as ses from 'aws-cdk-lib/aws-ses';
-import * as events from 'aws-cdk-lib/aws-events';
+import * as sns from 'aws-cdk-lib/aws-sns';
 import * as firehose from 'aws-cdk-lib/aws-kinesisfirehose';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as s3 from 'aws-cdk-lib/aws-s3';
@@ -15,7 +15,7 @@ export interface SesFoundationProps {
 export class SesFoundation extends Construct {
   public readonly emailIdentity: ses.EmailIdentity;
   public readonly configurationSet: ses.ConfigurationSet;
-  public readonly eventBus: events.IEventBus;
+  public readonly eventTopic: sns.ITopic;
   public readonly deliveryStream: firehose.CfnDeliveryStream;
 
   constructor(scope: Construct, id: string, props: SesFoundationProps) {
@@ -40,8 +40,11 @@ export class SesFoundation extends Construct {
       configurationSet: this.configurationSet,
     });
 
-    // SES event destination must use the default EventBridge bus
-    this.eventBus = events.EventBus.fromEventBusName(this, 'SesEventBus', 'default');
+    // SNS topic for SES events (avoids EventBridge source restrictions)
+    this.eventTopic = new sns.Topic(this, 'SesEventTopic', {
+      topicName: `${config.tenantName}-ses-events`,
+      displayName: 'SES email events',
+    });
 
     // Firehose delivery stream -> S3 (fed by EventBridge rule in Phase 2)
     const firehoseRole = new iam.Role(this, 'FirehoseRole', {
@@ -65,10 +68,10 @@ export class SesFoundation extends Construct {
       },
     });
 
-    // SES event destination: EventBridge only (Firehose feed via EventBridge rule in Phase 2)
-    new ses.ConfigurationSetEventDestination(this, 'EventBridgeDestination', {
+    // SES event destination: SNS topic
+    new ses.ConfigurationSetEventDestination(this, 'SnsDestination', {
       configurationSet: this.configurationSet,
-      configurationSetEventDestinationName: 'eventbridge',
+      configurationSetEventDestinationName: 'sns',
       events: [
         ses.EmailSendingEvent.SEND,
         ses.EmailSendingEvent.RENDERING_FAILURE,
@@ -81,10 +84,10 @@ export class SesFoundation extends Construct {
         ses.EmailSendingEvent.CLICK,
         ses.EmailSendingEvent.SUBSCRIPTION,
       ],
-      destination: ses.EventDestination.eventBus(this.eventBus),
+      destination: ses.EventDestination.snsTopic(this.eventTopic),
     });
 
-    // TODO Phase 2: add EventBridge rule -> Firehose for the event lake
+    // TODO Phase 2: SNS -> Lambda for event lake + suppression
 
     // Outputs: DNS records to add in Cloudflare
     new cdk.CfnOutput(this, 'DkimRecord1', {
