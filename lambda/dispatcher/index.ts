@@ -230,7 +230,7 @@ async function sendOne(ctx: Context, recipient: Record<string, unknown>, keys: R
         Subject: { Data: subject },
         Body: { Text: { Data: text }, Html: { Data: html } },
         Headers: [
-          { Name: 'List-Unsubscribe', Value: `<mailto:${mailtoToken}@${process.env.OPTOUT_DOMAIN || 'optout.lexara.vip'}?subject=Unsubscribe>, <https://${process.env.UNSUB_DOMAIN || 'unsub.lexara.vip'}/u/${secureToken}>` },
+          { Name: 'List-Unsubscribe', Value: `<mailto:u-${mailtoToken}@${process.env.OPTOUT_DOMAIN || 'optout.lexara.vip'}?subject=Unsubscribe>, <https://${process.env.UNSUB_DOMAIN || 'unsub.lexara.vip'}/u/${secureToken}>` },
           { Name: 'List-Unsubscribe-Post', Value: 'List-Unsubscribe=One-Click' },
         ],
       },
