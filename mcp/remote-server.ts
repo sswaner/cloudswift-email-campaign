@@ -1,15 +1,7 @@
 import express, { Request, Response } from 'express';
-import { randomUUID } from 'crypto';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
-import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
-} from '@modelcontextprotocol/sdk/types.js';
 
 const app = express();
-app.use(express.json());
+app.use(express.json({ limit: '10mb' }));
 
 const API_ENDPOINT = process.env.LEXARA_ADMIN_API_ENDPOINT || '';
 const API_KEY = process.env.LEXARA_ADMIN_API_KEY || '';
@@ -135,27 +127,6 @@ const tools = [
     },
   },
   {
-    name: 'get_batch_metrics',
-    description: 'Get status breakdown for a batch',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        campaign_id: { type: 'string' },
-        batch_id: { type: 'string' },
-      },
-      required: ['campaign_id', 'batch_id'],
-    },
-  },
-  {
-    name: 'get_contact_journey',
-    description: 'Get history for a contact',
-    inputSchema: {
-      type: 'object',
-      properties: { contact_id: { type: 'string' } },
-      required: ['contact_id'],
-    },
-  },
-  {
     name: 'add_recipients',
     description: 'Add recipients to a campaign',
     inputSchema: {
@@ -181,6 +152,27 @@ const tools = [
         },
       },
       required: ['campaign_id', 'recipients'],
+    },
+  },
+  {
+    name: 'get_batch_metrics',
+    description: 'Get status breakdown for a batch',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        campaign_id: { type: 'string' },
+        batch_id: { type: 'string' },
+      },
+      required: ['campaign_id', 'batch_id'],
+    },
+  },
+  {
+    name: 'get_contact_journey',
+    description: 'Get history for a contact',
+    inputSchema: {
+      type: 'object',
+      properties: { contact_id: { type: 'string' } },
+      required: ['contact_id'],
     },
   },
 ];
@@ -223,6 +215,10 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
       if (limit) params.set('limit', String(limit));
       return api(`/campaigns/${campaign_id}/recipients?${params.toString()}`);
     }
+    case 'add_recipients': {
+      const { campaign_id, recipients } = args as { campaign_id: string; recipients: Record<string, unknown>[] };
+      return api(`/campaigns/${campaign_id}/recipients`, { method: 'POST', body: JSON.stringify({ recipients }) });
+    }
     case 'get_batch_metrics': {
       const { campaign_id, batch_id } = args as { campaign_id: string; batch_id: string };
       return api(`/campaigns/${campaign_id}/batches/${batch_id}`);
@@ -231,98 +227,71 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
       const { contact_id } = args as { contact_id: string };
       return api(`/contacts/${contact_id}`);
     }
-    case 'add_recipients': {
-      const { campaign_id, recipients } = args as { campaign_id: string; recipients: Record<string, unknown>[] };
-      return api(`/campaigns/${campaign_id}/recipients`, { method: 'POST', body: JSON.stringify({ recipients }) });
-    }
     default:
       return { status: 400, body: { error: `Unknown tool: ${name}` } };
   }
 }
 
-interface ActiveSession {
-  transport: StreamableHTTPServerTransport;
-  server: Server;
-  lastUsed: number;
+function jsonrpcResponse(id: string | number | null, result: unknown) {
+  return { jsonrpc: '2.0', id, result };
 }
 
-const sessions: Map<string, ActiveSession> = new Map();
-
-async function createSession(sessionId: string): Promise<ActiveSession> {
-  const transport = new StreamableHTTPServerTransport({
-    sessionIdGenerator: () => sessionId,
-  });
-
-  const server = new Server(
-    { name: 'lexara-admin-remote', version: '0.1.0' },
-    { capabilities: { tools: {} } },
-  );
-
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }));
-
-  server.setRequestHandler(CallToolRequestSchema, async (request) => {
-    const { name, arguments: args } = request.params;
-    try {
-      const result = await handleToolCall(name, args as Record<string, unknown>);
-      return { content: [{ type: 'text', text: JSON.stringify(result.body, null, 2) }] };
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      return { content: [{ type: 'text', text: `Error: ${message}` }], isError: true };
-    }
-  });
-
-  const session: ActiveSession = { transport, server, lastUsed: Date.now() };
-
-  transport.onclose = () => {
-    const sid = transport.sessionId;
-    if (sid) sessions.delete(sid);
-  };
-
-  await server.connect(transport);
-  return session;
+function jsonrpcError(id: string | number | null, code: number, message: string) {
+  return { jsonrpc: '2.0', id, error: { code, message } };
 }
 
 app.get('/health', (_req: Request, res: Response) => {
-  res.json({ status: 'ok', service: 'lexara-admin-mcp', sessions: sessions.size });
+  res.json({ status: 'ok', service: 'lexara-admin-mcp' });
 });
 
 app.get('/', (_req: Request, res: Response) => {
   res.json({ service: 'lexara-admin-mcp', endpoint: '/mcp' });
 });
 
-app.all('/mcp', async (req: Request, res: Response) => {
+app.post('/mcp', async (req: Request, res: Response) => {
   if (!checkAuth(req, res)) return;
 
-  const sessionId =
-    (Array.isArray(req.headers['mcp-session-id']) ? req.headers['mcp-session-id'][0] : req.headers['mcp-session-id']) ||
-    (typeof req.query.sessionId === 'string' ? req.query.sessionId : undefined);
+  const body = req.body;
+  const id = body?.id ?? null;
+  const method = body?.method;
+  const params = body?.params || {};
 
-  console.log(`[MCP] ${req.method} sessionId=${sessionId || 'none'} active=${sessions.size}`);
-  let session: ActiveSession;
-  if (sessionId && sessions.has(sessionId)) {
-    session = sessions.get(sessionId)!;
-    session.lastUsed = Date.now();
-    console.log(`[MCP] reusing session ${sessionId}`);
-  } else {
-    const newId = randomUUID();
-    session = await createSession(newId);
-    sessions.set(newId, session);
-    console.log(`[MCP] created session ${newId}`);
+  if (!method) {
+    res.status(400).json(jsonrpcError(id, -32600, 'Invalid Request'));
+    return;
   }
 
-  await session.transport.handleRequest(req, res, req.body);
-});
-
-// Clean up stale sessions every 5 minutes
-setInterval(() => {
-  const cutoff = Date.now() - 30 * 60 * 1000;
-  for (const [id, session] of sessions) {
-    if (session.lastUsed < cutoff) {
-      sessions.delete(id);
-      void session.transport.close();
+  try {
+    switch (method) {
+      case 'initialize': {
+        res.json(
+          jsonrpcResponse(id, {
+            protocolVersion: '2024-11-05',
+            capabilities: { tools: {} },
+            serverInfo: { name: 'lexara-admin-remote', version: '0.1.0' },
+          }),
+        );
+        return;
+      }
+      case 'tools/list': {
+        res.json(jsonrpcResponse(id, { tools }));
+        return;
+      }
+      case 'tools/call': {
+        const { name, arguments: args } = params;
+        const result = await handleToolCall(name, args as Record<string, unknown>);
+        res.json(jsonrpcResponse(id, { content: [{ type: 'text', text: JSON.stringify(result.body, null, 2) }] }));
+        return;
+      }
+      default:
+        res.status(400).json(jsonrpcError(id, -32601, `Method not found: ${method}`));
+        return;
     }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(500).json(jsonrpcError(id, -32603, message));
   }
-}, 5 * 60 * 1000);
+});
 
 const PORT = parseInt(process.env.PORT || '3000', 10);
 app.listen(PORT, () => {
