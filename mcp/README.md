@@ -14,40 +14,14 @@ The remote server is deployed as part of `CloudswiftEmailCampaignStack`.
 ### Current endpoint
 
 ```
-http://Clouds-McpSe-4EGZkNU7Tfxt-821399720.us-east-1.elb.amazonaws.com/mcp
+https://mcp.cloudswift.com/mcp?token=TOKEN
 ```
 
-This is HTTP. For Claude Custom Connectors you need HTTPS. Choose one:
-
-### Option A: Cloudflare proxy (fastest)
-
-Add a CNAME in your Cloudflare DNS for `cloudswift.com`:
+The record is a Cloudflare-proxied CNAME pointing to the AWS ALB:
 
 | Type  | Name | Target                                          | Proxy |
 |-------|------|-------------------------------------------------|-------|
 | CNAME | mcp  | `Clouds-McpSe-4EGZkNU7Tfxt-821399720.us-east-1.elb.amazonaws.com` | On    |
-
-Then use this URL in Claude Custom Connector:
-
-```
-https://mcp.cloudswift.com/mcp?token=TOKEN
-```
-
-Use SSL/TLS mode **Full** or **Flexible**.
-
-### Option B: ACM certificate on the ALB
-
-1. Edit `lib/config.ts` and set:
-   ```ts
-   mcpDomain: 'mcp.cloudswift.com',
-   ```
-2. Redeploy:
-   ```bash
-   AWS_PROFILE=deploy_super_prod npx cdk deploy
-   ```
-3. Add the ACM validation CNAME records shown in the CloudFormation outputs (or AWS ACM console) to Cloudflare.
-4. Add a CNAME `mcp.cloudswift.com` → the ALB DNS name.
-5. Use `https://mcp.cloudswift.com/mcp?token=TOKEN` in Claude.
 
 ### Authentication token
 
