@@ -1,0 +1,18 @@
+FROM node:22-slim
+
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm ci --omit=dev
+
+COPY mcp/remote-server.ts ./mcp/remote-server.ts
+COPY tsconfig.json ./
+
+RUN npm install -g tsx
+
+EXPOSE 3000
+
+ENV PORT=3000
+ENV NODE_ENV=production
+
+CMD ["tsx", "mcp/remote-server.ts"]
