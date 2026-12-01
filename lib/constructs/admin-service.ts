@@ -62,8 +62,8 @@ export class AdminService extends Construct {
     });
 
     campaignsTable.grantReadWriteData(this.function);
-    recipientsTable.grantReadData(this.function);
-    contactsTable.grantReadData(this.function);
+    recipientsTable.grantReadWriteData(this.function);
+    contactsTable.grantReadWriteData(this.function);
     listsTable.grantReadData(this.function);
     suppressionTable.grantReadData(this.function);
     subscriptionLedgerTable.grantReadData(this.function);

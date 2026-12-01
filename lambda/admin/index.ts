@@ -1,6 +1,6 @@
 import { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
-import { DynamoDBDocumentClient, GetCommand, QueryCommand, ScanCommand, PutCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, GetCommand, QueryCommand, ScanCommand, PutCommand, UpdateCommand, BatchWriteCommand } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { createHash } from 'crypto';
 import { ulid } from 'ulidx';
@@ -71,6 +71,55 @@ async function authorize(event: APIGatewayProxyEventV2): Promise<boolean> {
 
 function hashEmail(email: string): string {
   return createHash('sha256').update(email.toLowerCase().trim()).digest('hex');
+}
+
+function getDomain(email: string): string {
+  return email.split('@')[1]?.toLowerCase() || '';
+}
+
+function detectProvider(domain: string): string {
+  if (/gmail\.com$/.test(domain)) return 'google';
+  if (/outlook\.com$|hotmail\.com$|live\.com$|msn\.com$/.test(domain)) return 'microsoft';
+  if (/yahoo\.com$|aol\.com$|verizon\.net$/.test(domain)) return 'yahoo';
+  if (/icloud\.com$|me\.com$|mac\.com$/.test(domain)) return 'apple';
+  return 'other';
+}
+
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+async function isSuppressed(ctx: Context, emailHash: string): Promise<boolean> {
+  const result = await docClient.send(new GetCommand({ TableName: ctx.suppressionTable, Key: { email_hash: emailHash } }));
+  return !!result.Item;
+}
+
+async function existingContactByEmail(ctx: Context, emailHash: string): Promise<{ contact_id: string } | null> {
+  const result = await docClient.send(
+    new QueryCommand({
+      TableName: ctx.contactsTable,
+      IndexName: 'by-email-hash',
+      KeyConditionExpression: 'email_hash = :h',
+      ExpressionAttributeValues: { ':h': emailHash },
+      Limit: 1,
+    }),
+  );
+  const item = result.Items?.[0];
+  return item ? { contact_id: item.contact_id as string } : null;
+}
+
+async function existingRecipientByEmailCampaign(ctx: Context, emailHash: string, campaignId: string): Promise<{ recipient_id: string } | null> {
+  const result = await docClient.send(
+    new QueryCommand({
+      TableName: ctx.recipientsTable,
+      IndexName: 'by-email-hash-campaign',
+      KeyConditionExpression: 'email_hash = :h AND campaign_id = :c',
+      ExpressionAttributeValues: { ':h': emailHash, ':c': campaignId },
+      Limit: 1,
+    }),
+  );
+  const item = result.Items?.[0];
+  return item ? { recipient_id: item.recipient_id as string } : null;
 }
 
 async function createCampaign(ctx: Context, body: Record<string, unknown>) {
@@ -208,6 +257,154 @@ async function getCampaignMetrics(ctx: Context, campaignId: string) {
   return counts;
 }
 
+interface RecipientInput {
+  email: string;
+  first_name?: string;
+  last_name?: string;
+  company?: string;
+  title?: string;
+  phone?: string;
+  city?: string;
+  state?: string;
+  [key: string]: unknown;
+}
+
+async function addRecipients(ctx: Context, campaignId: string, body: Record<string, unknown>) {
+  const inputs = body.recipients as RecipientInput[] | undefined;
+  if (!Array.isArray(inputs) || inputs.length === 0) {
+    return jsonResponse(400, { error: 'recipients must be a non-empty array' });
+  }
+
+  const listId = (body.list_id as string) || `manual-${Date.now()}`;
+  const now = new Date().toISOString();
+  const seenEmails = new Set<string>();
+  const contactsBatch: Record<string, unknown>[] = [];
+  const recipientsBatch: Record<string, unknown>[] = [];
+  const results = {
+    processed: 0,
+    valid: 0,
+    invalid: 0,
+    suppressed: 0,
+    duplicates: 0,
+    contactsCreated: 0,
+    recipientsCreated: 0,
+    errors: [] as string[],
+  };
+
+  for (const [idx, raw] of inputs.entries()) {
+    results.processed++;
+    const email = (raw.email || '').toString().toLowerCase().trim();
+    if (!email || !isValidEmail(email)) {
+      results.invalid++;
+      results.errors.push(`Row ${idx + 1}: invalid email "${email}"`);
+      continue;
+    }
+    if (seenEmails.has(email)) {
+      results.duplicates++;
+      continue;
+    }
+    seenEmails.add(email);
+
+    const emailHash = hashEmail(email);
+    const domain = getDomain(email);
+    const provider = detectProvider(domain);
+
+    if (await isSuppressed(ctx, emailHash)) {
+      results.suppressed++;
+      continue;
+    }
+
+    const existingRecipient = await existingRecipientByEmailCampaign(ctx, emailHash, campaignId);
+    if (existingRecipient) {
+      results.duplicates++;
+      continue;
+    }
+
+    let existingContact = await existingContactByEmail(ctx, emailHash);
+    let contactId: string;
+    if (!existingContact) {
+      contactId = ulid();
+      contactsBatch.push({
+        contact_id: contactId,
+        email_hash: emailHash,
+        email,
+        first_name: raw.first_name || null,
+        last_name: raw.last_name || null,
+        company: raw.company || null,
+        title: raw.title || null,
+        phone: raw.phone || null,
+        city: raw.city || null,
+        state: raw.state || null,
+        provider,
+        first_seen_at: now,
+        updated_at: now,
+      });
+      results.contactsCreated++;
+    } else {
+      contactId = existingContact.contact_id;
+    }
+
+    recipientsBatch.push({
+      campaign_id: campaignId,
+      recipient_id: ulid(),
+      contact_id: contactId,
+      email,
+      email_hash: emailHash,
+      domain,
+      provider,
+      priority: providerPriority(provider),
+      status: 'QUEUED',
+      list_id: listId,
+      created_at: now,
+    });
+    results.recipientsCreated++;
+    results.valid++;
+
+    if (contactsBatch.length >= 25) {
+      await writeBatch(ctx.contactsTable, contactsBatch);
+      contactsBatch.length = 0;
+    }
+    if (recipientsBatch.length >= 25) {
+      await writeBatch(ctx.recipientsTable, recipientsBatch);
+      recipientsBatch.length = 0;
+    }
+  }
+
+  if (contactsBatch.length > 0) await writeBatch(ctx.contactsTable, contactsBatch);
+  if (recipientsBatch.length > 0) await writeBatch(ctx.recipientsTable, recipientsBatch);
+
+  return jsonResponse(201, { campaign_id: campaignId, list_id: listId, results });
+}
+
+function providerPriority(provider: string): number {
+  switch (provider) {
+    case 'google':
+      return 1;
+    case 'microsoft':
+      return 2;
+    case 'yahoo':
+      return 3;
+    case 'apple':
+      return 4;
+    default:
+      return 5;
+  }
+}
+
+async function writeBatch(tableName: string, items: Record<string, unknown>[]) {
+  const chunks = [];
+  for (let i = 0; i < items.length; i += 25) {
+    chunks.push(items.slice(i, i + 25));
+  }
+  for (const chunk of chunks) {
+    await docClient.send(
+      new BatchWriteCommand({
+        RequestItems: { [tableName]: chunk.map((item) => ({ PutRequest: { Item: item } })) },
+      }),
+    );
+  }
+}
+
 async function getBatchMetrics(ctx: Context, campaignId: string, batchId: string) {
   const result = await docClient.send(
     new ScanCommand({
@@ -242,6 +439,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (path.match(/^\/campaigns\/[^/]+$/) && method === 'GET') return await getCampaign(ctx, path.split('/')[2]);
     if (path.match(/^\/campaigns\/[^/]+$/) && method === 'PATCH') return await updateCampaignState(ctx, path.split('/')[2], body);
     if (path.match(/^\/campaigns\/[^/]+\/recipients$/) && method === 'GET') return await listRecipients(ctx, path.split('/')[2], query);
+    if (path.match(/^\/campaigns\/[^/]+\/recipients$/) && method === 'POST') return await addRecipients(ctx, path.split('/')[2], body);
     if (path.match(/^\/campaigns\/[^/]+\/batches\/[^/]+$/) && method === 'GET') return await getBatchMetrics(ctx, path.split('/')[2], path.split('/')[4]);
     if (path.match(/^\/contacts\/[^/]+$/) && method === 'GET') return await getContactJourney(ctx, path.split('/')[2]);
 

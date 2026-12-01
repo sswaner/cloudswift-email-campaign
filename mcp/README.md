@@ -83,5 +83,6 @@ export LEXARA_ADMIN_API_KEY="YOUR-API-KEY"
 - `pause_campaign`
 - `set_send_rate`
 - `list_recipients`
+- `add_recipients`
 - `get_batch_metrics`
 - `get_contact_journey`

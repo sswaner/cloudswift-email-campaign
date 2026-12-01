@@ -1,5 +1,5 @@
 import { S3Handler, S3Event } from 'aws-lambda';
-import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { DynamoDBDocumentClient, BatchWriteCommand, GetCommand, QueryCommand } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { createHash } from 'crypto';
@@ -18,13 +18,13 @@ interface Context {
   defaultProvider: string;
 }
 
-function getContext(): Context {
+function getContext(campaignId?: string): Context {
   return {
     contactsTable: requireEnv('CONTACTS_TABLE'),
     recipientsTable: requireEnv('RECIPIENTS_TABLE'),
     suppressionTable: requireEnv('SUPPRESSION_TABLE'),
     listsTable: requireEnv('LISTS_TABLE'),
-    defaultCampaignId: process.env.DEFAULT_CAMPAIGN_ID || 'michigan-bar-2026',
+    defaultCampaignId: campaignId || process.env.DEFAULT_CAMPAIGN_ID || 'michigan-bar-2026',
     defaultProvider: process.env.DEFAULT_PROVIDER || 'unknown',
   };
 }
@@ -130,7 +130,6 @@ async function existingContactByEmail(ctx: Context, emailHash: string): Promise<
 
 
 export const handler: S3Handler = async (event: S3Event) => {
-  const ctx = getContext();
   const now = new Date().toISOString();
   const results = {
     processed: 0,
@@ -149,6 +148,11 @@ export const handler: S3Handler = async (event: S3Event) => {
     const listId = key.split('/')[0] || 'default';
 
     console.log(`Importing s3://${bucket}/${key}`);
+
+    const head = await s3Client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
+    const campaignId = head.Metadata?.['campaign-id'] || head.Metadata?.['campaign_id'];
+    const ctx = getContext(campaignId);
+    console.log(`Campaign: ${ctx.defaultCampaignId}`);
 
     const obj = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
     const csvText = await obj.Body?.transformToString('utf-8');

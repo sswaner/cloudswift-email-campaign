@@ -155,6 +155,34 @@ const tools = [
       required: ['contact_id'],
     },
   },
+  {
+    name: 'add_recipients',
+    description: 'Add recipients to a campaign',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        campaign_id: { type: 'string' },
+        recipients: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              email: { type: 'string' },
+              first_name: { type: 'string' },
+              last_name: { type: 'string' },
+              company: { type: 'string' },
+              title: { type: 'string' },
+              phone: { type: 'string' },
+              city: { type: 'string' },
+              state: { type: 'string' },
+            },
+            required: ['email'],
+          },
+        },
+      },
+      required: ['campaign_id', 'recipients'],
+    },
+  },
 ];
 
 async function handleToolCall(name: string, args: Record<string, unknown>) {
@@ -202,6 +230,10 @@ async function handleToolCall(name: string, args: Record<string, unknown>) {
     case 'get_contact_journey': {
       const { contact_id } = args as { contact_id: string };
       return api(`/contacts/${contact_id}`);
+    }
+    case 'add_recipients': {
+      const { campaign_id, recipients } = args as { campaign_id: string; recipients: Record<string, unknown>[] };
+      return api(`/campaigns/${campaign_id}/recipients`, { method: 'POST', body: JSON.stringify({ recipients }) });
     }
     default:
       return { status: 400, body: { error: `Unknown tool: ${name}` } };
