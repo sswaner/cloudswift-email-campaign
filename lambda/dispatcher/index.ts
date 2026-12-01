@@ -1,4 +1,4 @@
-import { DynamoDBDocumentClient, QueryCommand, UpdateCommand, GetCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, QueryCommand, UpdateCommand, GetCommand, ScanCommand } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { SESv2Client, SendEmailCommand, SendEmailCommandInput } from '@aws-sdk/client-sesv2';
 import { createSecureToken, generateMailtoToken } from '../../lib/tokens';
@@ -79,18 +79,39 @@ function isInSendWindow(ctx: Context): boolean {
   return hourMin >= ctx.sendWindowStart && hourMin <= ctx.sendWindowEnd;
 }
 
-async function fetchQueuedRecipients(ctx: Context, limit: number) {
+async function fetchQueuedRecipients(ctx: Context, campaignId: string, limit: number) {
   const result = await docClient.send(
     new QueryCommand({
       TableName: ctx.recipientsTable,
       IndexName: 'by-status',
       KeyConditionExpression: 'campaign_id = :c AND #status = :s',
       ExpressionAttributeNames: { '#status': 'status' },
-      ExpressionAttributeValues: { ':c': ctx.domainId, ':s': 'QUEUED' },
+      ExpressionAttributeValues: { ':c': campaignId, ':s': 'QUEUED' },
       Limit: limit,
     }),
   );
   return result.Items || [];
+}
+
+async function fetchRunningCampaigns(ctx: Context): Promise<{ campaign_id: string; state: CampaignState }[]> {
+  const result = await docClient.send(new ScanCommand({ TableName: ctx.campaignsTable }));
+  const campaigns: { campaign_id: string; state: CampaignState }[] = [];
+  for (const item of result.Items || []) {
+    const state: CampaignState = {
+      status: (item.status as string) || 'DRAFT',
+      paused: (item.paused as boolean) ?? false,
+      send_rate_per_minute: (item.send_rate_per_minute as number) || 60,
+      template: (item.template as CampaignTemplate) || {
+        subject: 'A quick question from Lexara',
+        text: `Hi there,\n\nThis is a message from Lexara.\n\nUnsubscribe: {{unsubscribe_url}}\n`,
+        html: `<p>Hi there,</p><p>This is a message from Lexara.</p><p><a href="{{unsubscribe_url}}">Unsubscribe</a></p>`,
+      },
+    };
+    if (state.status === 'RUNNING' && !state.paused) {
+      campaigns.push({ campaign_id: item.campaign_id as string, state });
+    }
+  }
+  return campaigns;
 }
 
 async function fetchContact(ctx: Context, contactId: string): Promise<Record<string, unknown> | null> {
@@ -253,31 +274,34 @@ export async function handler(): Promise<{ sent: number; failed: number; skipped
     return { sent: 0, failed: 0, skipped: 0 };
   }
 
-  const campaign = await fetchCampaign(ctx, ctx.domainId);
-  if (campaign.status !== 'RUNNING' || campaign.paused) {
-    console.log(`Campaign ${ctx.domainId} not running (status=${campaign.status}, paused=${campaign.paused}); skipping.`);
+  const campaigns = await fetchRunningCampaigns(ctx);
+  if (campaigns.length === 0) {
+    console.log('No running campaigns.');
     return { sent: 0, failed: 0, skipped: 0 };
   }
-
-  // Respect campaign send rate: max per invocation = rate per minute (since scheduler runs once per minute)
-  const maxPerInvocation = Math.max(1, Math.min(campaign.send_rate_per_minute, ctx.maxPerInvocation));
 
   const keys = await loadTokenKeys();
-  const recipients = await fetchQueuedRecipients(ctx, maxPerInvocation);
-  if (recipients.length === 0) {
-    console.log('No queued recipients.');
-    return { sent: 0, failed: 0, skipped: 0 };
+  let totalSent = 0;
+  let totalFailed = 0;
+
+  for (const { campaign_id, state } of campaigns) {
+    // Respect campaign send rate: scheduler runs once per minute
+    const maxForCampaign = Math.max(1, Math.min(state.send_rate_per_minute, ctx.maxPerInvocation));
+
+    const recipients = await fetchQueuedRecipients(ctx, campaign_id, maxForCampaign);
+    if (recipients.length === 0) {
+      console.log(`No queued recipients for ${campaign_id}.`);
+      continue;
+    }
+
+    for (const recipient of recipients) {
+      const result = await sendOne(ctx, recipient, keys);
+      await markSent(ctx, recipient, result.messageId, result.error);
+      if (result.messageId) totalSent++;
+      else totalFailed++;
+    }
   }
 
-  let sent = 0;
-  let failed = 0;
-  for (const recipient of recipients) {
-    const result = await sendOne(ctx, recipient, keys);
-    await markSent(ctx, recipient, result.messageId, result.error);
-    if (result.messageId) sent++;
-    else failed++;
-  }
-
-  console.log(`Dispatcher done: sent=${sent}, failed=${failed}`);
-  return { sent, failed, skipped: 0 };
+  console.log(`Dispatcher done: sent=${totalSent}, failed=${totalFailed}`);
+  return { sent: totalSent, failed: totalFailed, skipped: 0 };
 }

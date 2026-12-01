@@ -41,7 +41,7 @@ export class Dispatcher extends Construct {
         CAMPAIGNS_TABLE: campaignsTable.tableName,
         TOKEN_KEYS_SECRET_ARN: tokenKeysSecretArn,
         DOMAIN_ID: domainId,
-        MAX_PER_INVOCATION: '1',
+        MAX_PER_INVOCATION: '500',
         SEND_WINDOW_TIMEZONE: config.sendWindow.timezone,
         SEND_WINDOW_START: config.sendWindow.startLocal,
         SEND_WINDOW_END: config.sendWindow.endLocal,
