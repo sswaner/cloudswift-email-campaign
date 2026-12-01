@@ -36,6 +36,8 @@ export interface EmailCampaignConfig {
   queueableValidationVerdicts: ('HIGH' | 'MEDIUM')[];
   /** Whether to create the API Gateway custom domain (requires DNS validation in Cloudflare) */
   enableCustomDomain: boolean;
+  /** Optional domain for the remote MCP server (e.g. mcp.cloudswift.com) */
+  mcpDomain?: string;
 }
 
 export const lexaraConfig: EmailCampaignConfig = {
@@ -60,4 +62,5 @@ export const lexaraConfig: EmailCampaignConfig = {
   dailySmartReachVolume: 0, // configurable; set via config or override
   queueableValidationVerdicts: ['HIGH', 'MEDIUM'],
   enableCustomDomain: true, // enable after adding ACM validation records to Cloudflare
+  mcpDomain: undefined, // set to e.g. 'mcp.cloudswift.com' when DNS is ready
 };

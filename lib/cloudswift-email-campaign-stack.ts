@@ -8,6 +8,7 @@ import { Dispatcher } from './constructs/dispatcher';
 import { ImportService } from './constructs/import-service';
 import { EventPipeline } from './constructs/event-pipeline';
 import { AdminService } from './constructs/admin-service';
+import { McpService } from './constructs/mcp-service';
 
 export class CloudswiftEmailCampaignStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
@@ -69,7 +70,7 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
     });
 
     // Admin API for Claude / external management
-    new AdminService(this, 'AdminService', {
+    const adminService = new AdminService(this, 'AdminService', {
       config,
       campaignsTable: dataLayer.campaignsTable,
       recipientsTable: dataLayer.recipientsTable,
@@ -77,6 +78,14 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
       listsTable: dataLayer.listsTable,
       suppressionTable: dataLayer.suppressionTable,
       subscriptionLedgerTable: dataLayer.subscriptionLedgerTable,
+    });
+
+    // Remote MCP server for Claude Custom Connectors
+    new McpService(this, 'McpService', {
+      config,
+      adminApiEndpoint: adminService.api.apiEndpoint,
+      adminApiKeySecret: adminService.apiKeySecret,
+      mcpDomain: config.mcpDomain,
     });
 
     // Tags
