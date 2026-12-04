@@ -78,6 +78,7 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
       listsTable: dataLayer.listsTable,
       suppressionTable: dataLayer.suppressionTable,
       subscriptionLedgerTable: dataLayer.subscriptionLedgerTable,
+      emailIdentity: sesFoundation.emailIdentity,
     });
 
     // Remote MCP server for Claude Custom Connectors

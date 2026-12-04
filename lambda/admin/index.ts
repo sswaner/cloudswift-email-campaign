@@ -2,10 +2,12 @@ import { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
 import { DynamoDBDocumentClient, GetCommand, QueryCommand, ScanCommand, PutCommand, UpdateCommand, BatchWriteCommand } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2';
 import { createHash } from 'crypto';
 import { ulid } from 'ulidx';
 
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+const sesClient = new SESv2Client({});
 const secretsClient = new SecretsManagerClient({});
 
 interface Context {
@@ -161,6 +163,62 @@ async function listCampaigns(ctx: Context) {
   return jsonResponse(200, { campaigns: result.Items || [] });
 }
 
+function renderTemplate(template: string, vars: Record<string, string>): string {
+  return template.replace(/\{\{(\w+)(?:\|([^}]+))?\}\}/g, (_match, key: string, fallback: string) => {
+    const value = vars[key];
+    if (value !== undefined && value !== null && value !== '') return value;
+    if (fallback !== undefined) return fallback;
+    return '';
+  });
+}
+
+async function sendTestCampaign(ctx: Context, campaignId: string, body: Record<string, unknown>) {
+  const campaign = await docClient.send(
+    new GetCommand({ TableName: ctx.campaignsTable, Key: { campaign_id: campaignId } }),
+  );
+  if (!campaign.Item) return jsonResponse(404, { error: 'Campaign not found' });
+
+  const to = (body.email as string || '').toLowerCase().trim();
+  if (!to || !isValidEmail(to)) {
+    return jsonResponse(400, { error: 'A valid test email address is required' });
+  }
+
+  const template = (campaign.Item.template || {}) as Record<string, string>;
+  const vars: Record<string, string> = {
+    first_name: (body.first_name as string) || 'there',
+    company: (body.company as string) || 'your firm',
+    unsubscribe_url: 'https://unsub.lexara.vip/test',
+    unsubscribe_email: 'unsubscribe@optout.lexara.vip',
+  };
+
+  const subject = renderTemplate(template.subject || 'Test', vars);
+  const textBody = renderTemplate(template.text || '', vars);
+  const htmlBody = renderTemplate(template.html || '', vars);
+
+  try {
+    await sesClient.send(
+      new SendEmailCommand({
+        FromEmailAddress: campaign.Item.from_address as string,
+        ReplyToAddresses: campaign.Item.reply_to ? [(campaign.Item.reply_to as string)] : undefined,
+        Destination: { ToAddresses: [to] },
+        Content: {
+          Simple: {
+            Subject: { Data: subject, Charset: 'UTF-8' },
+            Body: {
+              Text: { Data: textBody, Charset: 'UTF-8' },
+              Html: htmlBody ? { Data: htmlBody, Charset: 'UTF-8' } : undefined,
+            },
+          },
+        },
+        ConfigurationSetName: (campaign.Item.configuration_set_name as string) || process.env.DEFAULT_CONFIG_SET || 'lexara-bulk',
+      }),
+    );
+    return jsonResponse(200, { campaign_id: campaignId, sent: true, to });
+  } catch (err: any) {
+    return jsonResponse(502, { error: err.message || 'SES send failed' });
+  }
+}
+
 async function updateCampaignState(ctx: Context, campaignId: string, body: Record<string, unknown>) {
   const updates: string[] = [];
   const values: Record<string, unknown> = {};
@@ -178,6 +236,29 @@ async function updateCampaignState(ctx: Context, campaignId: string, body: Recor
   if (typeof body.send_rate_per_minute === 'number') {
     updates.push('send_rate_per_minute = :rate');
     values[':rate'] = body.send_rate_per_minute;
+  }
+  if (typeof body.name === 'string') {
+    updates.push('#name = :name');
+    names['#name'] = 'name';
+    values[':name'] = body.name;
+  }
+  if (typeof body.description === 'string') {
+    updates.push('#description = :description');
+    names['#description'] = 'description';
+    values[':description'] = body.description;
+  }
+  if (typeof body.from_address === 'string') {
+    updates.push('from_address = :from_address');
+    values[':from_address'] = body.from_address;
+  }
+  if (typeof body.reply_to === 'string') {
+    updates.push('reply_to = :reply_to');
+    values[':reply_to'] = body.reply_to;
+  }
+  if (body.template && typeof body.template === 'object') {
+    updates.push('#template = :template');
+    names['#template'] = 'template';
+    values[':template'] = body.template;
   }
 
   if (updates.length === 0) {
@@ -440,6 +521,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (path.match(/^\/campaigns\/[^/]+$/) && method === 'PATCH') return await updateCampaignState(ctx, path.split('/')[2], body);
     if (path.match(/^\/campaigns\/[^/]+\/recipients$/) && method === 'GET') return await listRecipients(ctx, path.split('/')[2], query);
     if (path.match(/^\/campaigns\/[^/]+\/recipients$/) && method === 'POST') return await addRecipients(ctx, path.split('/')[2], body);
+    if (path.match(/^\/campaigns\/[^/]+\/test-send$/) && method === 'POST') return await sendTestCampaign(ctx, path.split('/')[2], body);
     if (path.match(/^\/campaigns\/[^/]+\/batches\/[^/]+$/) && method === 'GET') return await getBatchMetrics(ctx, path.split('/')[2], path.split('/')[4]);
     if (path.match(/^\/contacts\/[^/]+$/) && method === 'GET') return await getContactJourney(ctx, path.split('/')[2]);
 
