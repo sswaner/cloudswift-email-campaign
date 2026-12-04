@@ -136,9 +136,9 @@ async function createCampaign(ctx: Context, body: Record<string, unknown>) {
     send_rate_per_minute: body.send_rate_per_minute || 60,
     paused: false,
     template: body.template || {
-      subject: 'A message from Lexara',
-      text: 'Hello,\n\nThis is a message from Lexara.\n\nUnsubscribe: {{unsubscribe_url}}',
-      html: '<p>Hello,</p><p>This is a message from Lexara.</p><p><a href="{{unsubscribe_url}}">Unsubscribe</a></p>',
+      subject: body.subject || 'A message from Lexara',
+      text: body.content_text || body.text || 'Hello,\n\nThis is a message from Lexara.\n\nUnsubscribe: {{unsubscribe_url}}',
+      html: body.content_html || body.html || '<p>Hello,</p><p>This is a message from Lexara.</p><p><a href="{{unsubscribe_url}}">Unsubscribe</a></p>',
     },
     created_at: now,
     updated_at: now,
