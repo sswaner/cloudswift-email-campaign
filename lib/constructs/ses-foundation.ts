@@ -23,13 +23,17 @@ export class SesFoundation extends Construct {
     const { config, eventBucket } = props;
 
     // Configuration set with reputation metrics, auto validation, suppression.
-    // Custom tracking domain t.lexara.vip will be added after DNS verification.
     this.configurationSet = new ses.ConfigurationSet(this, 'ConfigSet', {
       configurationSetName: config.configurationSetName,
       reputationMetrics: true,
       suppressionReasons: ses.SuppressionReasons.BOUNCES_AND_COMPLAINTS,
       autoValidationThreshold: ses.AutoValidationThreshold.HIGH,
     });
+
+    const cfnConfigSet = this.configurationSet.node.defaultChild as ses.CfnConfigurationSet;
+    cfnConfigSet.trackingOptions = {
+      customRedirectDomain: `${config.trackingSubdomain}.${config.domain}`,
+    };
 
     // Domain identity with Easy DKIM 2048-bit and custom MAIL FROM
     this.emailIdentity = new ses.EmailIdentity(this, 'EmailIdentity', {
@@ -38,6 +42,23 @@ export class SesFoundation extends Construct {
       mailFromDomain: `${config.mailFromSubdomain}.${config.domain}`,
       feedbackForwarding: false,
       configurationSet: this.configurationSet,
+    });
+
+    const trackingDomain = `${config.trackingSubdomain}.${config.domain}`;
+    const trackingIdentity = new ses.EmailIdentity(this, 'TrackingIdentity', {
+      identity: ses.Identity.domain(trackingDomain),
+      dkimIdentity: ses.DkimIdentity.easyDkim(ses.EasyDkimSigningKeyLength.RSA_2048_BIT),
+    });
+    const cfnTrackingIdentity = trackingIdentity.node.defaultChild as ses.CfnEmailIdentity;
+
+    new cdk.CfnOutput(this, 'TrackingDomainDkim1', {
+      value: `${cfnTrackingIdentity.attrDkimDnsTokenName1}._domainkey.${trackingDomain} CNAME -> ${cfnTrackingIdentity.attrDkimDnsTokenValue1}`,
+    });
+    new cdk.CfnOutput(this, 'TrackingDomainDkim2', {
+      value: `${cfnTrackingIdentity.attrDkimDnsTokenName2}._domainkey.${trackingDomain} CNAME -> ${cfnTrackingIdentity.attrDkimDnsTokenValue2}`,
+    });
+    new cdk.CfnOutput(this, 'TrackingDomainDkim3', {
+      value: `${cfnTrackingIdentity.attrDkimDnsTokenName3}._domainkey.${trackingDomain} CNAME -> ${cfnTrackingIdentity.attrDkimDnsTokenValue3}`,
     });
 
     // SNS topic for SES events (avoids EventBridge source restrictions)
