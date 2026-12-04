@@ -78,6 +78,14 @@ export class AdminService extends Construct {
         resources: [props.emailIdentity.emailIdentityArn],
       }),
     );
+    this.function.addToRolePolicy(
+      new cdk.aws_iam.PolicyStatement({
+        actions: ['ses:SendEmail'],
+        resources: [
+          `arn:aws:ses:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:configuration-set/${props.config.configurationSetName}`,
+        ],
+      }),
+    );
 
     this.api = new apigwv2.HttpApi(this, 'AdminApi', {
       apiName: `${config.tenantName}-admin-api`,
