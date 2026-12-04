@@ -352,6 +352,8 @@ async function getCampaignMetrics(ctx: Context, campaignId: string) {
   return counts;
 }
 
+const KNOWN_FIELDS = new Set(['email', 'first_name', 'last_name', 'company', 'title', 'phone', 'city', 'state']);
+
 interface RecipientInput {
   email: string;
   first_name?: string;
@@ -362,6 +364,16 @@ interface RecipientInput {
   city?: string;
   state?: string;
   [key: string]: unknown;
+}
+
+function extractAttributes(raw: Record<string, unknown>): Record<string, string> {
+  const attributes: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!KNOWN_FIELDS.has(key) && typeof value === 'string' && value.trim()) {
+      attributes[key] = value.trim();
+    }
+  }
+  return attributes;
 }
 
 async function addRecipients(ctx: Context, campaignId: string, body: Record<string, unknown>) {
@@ -430,6 +442,7 @@ async function addRecipients(ctx: Context, campaignId: string, body: Record<stri
         phone: raw.phone || null,
         city: raw.city || null,
         state: raw.state || null,
+        attributes: extractAttributes(raw),
         provider,
         first_seen_at: now,
         updated_at: now,

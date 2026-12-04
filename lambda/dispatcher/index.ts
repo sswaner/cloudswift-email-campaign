@@ -177,6 +177,7 @@ function buildEmailBody(
     unsubscribe_url: unsubUrl,
     oneclick_url: oneClickUrl,
     mailto_unsubscribe: mailtoAddr,
+    ...(contact?.attributes as Record<string, string> || {}),
   };
 
   return {
