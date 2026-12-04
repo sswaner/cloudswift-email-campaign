@@ -51,7 +51,7 @@ export class AdminService extends Construct {
         LISTS_TABLE: listsTable.tableName,
         SUPPRESSION_TABLE: suppressionTable.tableName,
         SUBSCRIPTION_LEDGER_TABLE: subscriptionLedgerTable.tableName,
-        DEFAULT_FROM_ADDRESS: `${config.fromDisplayName} <${config.fromLocalPart}@${config.domain}>`,
+        DEFAULT_FROM_ADDRESS: `"${config.fromDisplayName}" <${config.fromLocalPart}@${config.domain}>`,
         DEFAULT_REPLY_TO: config.replyToAddress,
         DEFAULT_CONFIG_SET: config.configurationSetName,
         ADMIN_API_KEY_SECRET_ARN: this.apiKeySecret.secretArn,
