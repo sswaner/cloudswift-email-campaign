@@ -58,6 +58,10 @@ npx cdk bootstrap
 npx cdk deploy
 ```
 
+## Multi-tenant admin API
+
+Campaigns, recipients, batches, and test sends belong to a Cloudswift tenant. The Reach proxy sends `X-Cloudswift-Tenant-Id` from the signed-in session on every admin request, along with the shared admin key. The schema change is additive and is not applied by this repository's checks. See [docs/tenant-ownership.md](docs/tenant-ownership.md).
+
 ## Status
 
 Phase 1 in progress: SES foundation, data layer, event lake.

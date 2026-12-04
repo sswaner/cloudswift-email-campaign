@@ -14,14 +14,24 @@ if (!API_ENDPOINT || !API_KEY) {
 
 const AUTH_TOKEN = process.env.MCP_AUTH_TOKEN || '';
 
+function configuredTenantId(): string {
+  const tenantId = process.env.CLOUDSWIFT_TENANT_ID?.trim() ?? '';
+  if (!tenantId) {
+    throw new Error('CLOUDSWIFT_TENANT_ID is not set');
+  }
+  return tenantId;
+}
+
 async function api(path: string, options: RequestInit = {}) {
+  const tenantId = configuredTenantId();
   const url = `${API_ENDPOINT}${path}`;
   const response = await fetch(url, {
     ...options,
     headers: {
+      ...options.headers,
       'Content-Type': 'application/json',
       'x-api-key': API_KEY,
-      ...options.headers,
+      'X-Cloudswift-Tenant-Id': tenantId,
     },
   });
   const text = await response.text();

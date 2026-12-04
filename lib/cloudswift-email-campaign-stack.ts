@@ -45,6 +45,7 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
       recipientsTable: dataLayer.recipientsTable,
       suppressionTable: dataLayer.suppressionTable,
       listsTable: dataLayer.listsTable,
+      campaignsTable: dataLayer.campaignsTable,
       defaultCampaignId: 'michigan-bar-2026',
     });
 

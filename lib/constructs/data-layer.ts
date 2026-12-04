@@ -5,6 +5,7 @@ import * as glue from 'aws-cdk-lib/aws-glue';
 import * as kms from 'aws-cdk-lib/aws-kms';
 import { Construct } from 'constructs';
 import { EmailCampaignConfig } from '../config';
+import { CAMPAIGNS_BY_TENANT_INDEX } from '../tenant-ownership';
 
 export interface DataLayerProps {
   config: EmailCampaignConfig;
@@ -107,6 +108,13 @@ export class DataLayer extends Construct {
       ...tableDefaults,
       tableName: `${config.tenantName}-campaigns`,
       partitionKey: { name: 'campaign_id', type: dynamodb.AttributeType.STRING },
+    });
+    // Additive. Items without tenant_id stay in the base table and are absent from this index.
+    this.campaignsTable.addGlobalSecondaryIndex({
+      indexName: CAMPAIGNS_BY_TENANT_INDEX,
+      partitionKey: { name: 'tenant_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'campaign_id', type: dynamodb.AttributeType.STRING },
+      projectionType: dynamodb.ProjectionType.ALL,
     });
 
     this.recipientsTable = new dynamodb.Table(this, 'Recipients', {

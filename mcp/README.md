@@ -53,6 +53,7 @@ npm install
 ```bash
 export LEXARA_ADMIN_API_ENDPOINT="https://34fljbxxe2.execute-api.us-east-1.amazonaws.com"
 export LEXARA_ADMIN_API_KEY="YOUR-API-KEY"
+export CLOUDSWIFT_TENANT_ID="YOUR-TENANT-ID"
 ```
 
 3. Add to Claude Desktop config (`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS):
@@ -65,7 +66,8 @@ export LEXARA_ADMIN_API_KEY="YOUR-API-KEY"
       "args": ["tsx", "/path/to/cloudswift-email-campaign/mcp/admin-server.ts"],
       "env": {
         "LEXARA_ADMIN_API_ENDPOINT": "https://34fljbxxe2.execute-api.us-east-1.amazonaws.com",
-        "LEXARA_ADMIN_API_KEY": "YOUR-API-KEY"
+        "LEXARA_ADMIN_API_KEY": "YOUR-API-KEY",
+        "CLOUDSWIFT_TENANT_ID": "YOUR-TENANT-ID"
       }
     }
   }
