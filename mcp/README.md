@@ -53,6 +53,7 @@ npm install
 ```bash
 export LEXARA_ADMIN_API_ENDPOINT="https://34fljbxxe2.execute-api.us-east-1.amazonaws.com"
 export LEXARA_ADMIN_API_KEY="YOUR-API-KEY"
+export CLOUDSWIFT_TENANT_ID="the Cloudswift tenant this client may see"
 ```
 
 3. Add to Claude Desktop config (`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS):
@@ -65,7 +66,8 @@ export LEXARA_ADMIN_API_KEY="YOUR-API-KEY"
       "args": ["tsx", "/path/to/cloudswift-email-campaign/mcp/admin-server.ts"],
       "env": {
         "LEXARA_ADMIN_API_ENDPOINT": "https://34fljbxxe2.execute-api.us-east-1.amazonaws.com",
-        "LEXARA_ADMIN_API_KEY": "YOUR-API-KEY"
+        "LEXARA_ADMIN_API_KEY": "YOUR-API-KEY",
+        "CLOUDSWIFT_TENANT_ID": "the Cloudswift tenant this client may see"
       }
     }
   }
@@ -73,6 +75,8 @@ export LEXARA_ADMIN_API_KEY="YOUR-API-KEY"
 ```
 
 4. Restart Claude Desktop.
+
+The admin API calls from this server include `X-Cloudswift-Tenant-Id`. Set `CLOUDSWIFT_TENANT_ID` to the Cloudswift tenant this operator client may see. The remote task receives that variable only when it is present in the deploy environment. Do not commit the value.
 
 ## Available Tools
 

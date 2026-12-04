@@ -5,6 +5,7 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2';
 import { createHash } from 'crypto';
 import { ulid } from 'ulidx';
+import { TENANT_INDEX, tenantIdFromHeaders, visibleToTenant } from '../lib/tenant';
 
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sesClient = new SESv2Client({});
@@ -17,6 +18,7 @@ interface Context {
   listsTable: string;
   suppressionTable: string;
   subscriptionLedgerTable: string;
+  testSendsTable: string;
 }
 
 function getContext(): Context {
@@ -27,6 +29,7 @@ function getContext(): Context {
     listsTable: requireEnv('LISTS_TABLE'),
     suppressionTable: requireEnv('SUPPRESSION_TABLE'),
     subscriptionLedgerTable: requireEnv('SUBSCRIPTION_LEDGER_TABLE'),
+    testSendsTable: requireEnv('TEST_SENDS_TABLE'),
   };
 }
 
@@ -44,9 +47,19 @@ function jsonResponse(statusCode: number, body: unknown): APIGatewayProxyResultV
   };
 }
 
+function notFound(): APIGatewayProxyResultV2 {
+  return jsonResponse(404, { error: 'Campaign not found' });
+}
+
 let cachedKey: string | undefined;
 let cacheTime = 0;
 const CACHE_TTL_MS = 5 * 60 * 1000;
+
+/** Test hook. Production callers never reset the key cache. */
+export function resetAuthCacheForTests(): void {
+  cachedKey = undefined;
+  cacheTime = 0;
+}
 
 async function getExpectedApiKey(): Promise<string> {
   const secretArn = process.env.ADMIN_API_KEY_SECRET_ARN;
@@ -61,7 +74,7 @@ async function getExpectedApiKey(): Promise<string> {
 }
 
 async function authorize(event: APIGatewayProxyEventV2): Promise<boolean> {
-  const provided = event.headers?.['x-api-key'] || event.headers?.['X-API-Key'];
+  const provided = headerValue(event.headers, 'x-api-key');
   if (!provided) return false;
   try {
     return provided === await getExpectedApiKey();
@@ -69,6 +82,18 @@ async function authorize(event: APIGatewayProxyEventV2): Promise<boolean> {
     console.error('Auth error:', err);
     return false;
   }
+}
+
+function headerValue(
+  headers: APIGatewayProxyEventV2['headers'] | undefined,
+  name: string,
+): string | undefined {
+  if (!headers) return undefined;
+  const target = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === target && typeof value === 'string') return value;
+  }
+  return undefined;
 }
 
 function hashEmail(email: string): string {
@@ -89,6 +114,25 @@ function detectProvider(domain: string): string {
 
 function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+function isConditionalCheckFailed(err: unknown): boolean {
+  return !!err && typeof err === 'object' && (err as { name?: string }).name === 'ConditionalCheckFailedException';
+}
+
+type OwnedCampaign =
+  | { ok: true; item: Record<string, unknown> }
+  | { ok: false; response: APIGatewayProxyResultV2 };
+
+async function requireOwnedCampaign(ctx: Context, campaignId: string, tenantId: string): Promise<OwnedCampaign> {
+  const result = await docClient.send(
+    new GetCommand({ TableName: ctx.campaignsTable, Key: { campaign_id: campaignId } }),
+  );
+  const item = result.Item as Record<string, unknown> | undefined;
+  if (!item || item.tenant_id !== tenantId) {
+    return { ok: false, response: notFound() };
+  }
+  return { ok: true, item };
 }
 
 async function isSuppressed(ctx: Context, emailHash: string): Promise<boolean> {
@@ -124,11 +168,12 @@ async function existingRecipientByEmailCampaign(ctx: Context, emailHash: string,
   return item ? { recipient_id: item.recipient_id as string } : null;
 }
 
-async function createCampaign(ctx: Context, body: Record<string, unknown>) {
+async function createCampaign(ctx: Context, tenantId: string, body: Record<string, unknown>) {
   const campaignId = (body.campaign_id as string) || ulid();
   const now = new Date().toISOString();
   const item = {
     campaign_id: campaignId,
+    tenant_id: tenantId,
     name: body.name || 'Untitled campaign',
     description: body.description || '',
     from_address: body.from_address || process.env.DEFAULT_FROM_ADDRESS || 'Amy, Lexara <amy@lexara.vip>',
@@ -145,22 +190,50 @@ async function createCampaign(ctx: Context, body: Record<string, unknown>) {
     created_at: now,
     updated_at: now,
   };
-  await docClient.send(new PutCommand({ TableName: ctx.campaignsTable, Item: item }));
+  try {
+    await docClient.send(
+      new PutCommand({
+        TableName: ctx.campaignsTable,
+        Item: item,
+        ConditionExpression: 'attribute_not_exists(campaign_id)',
+      }),
+    );
+  } catch (err) {
+    if (isConditionalCheckFailed(err)) {
+      return jsonResponse(409, { error: 'Campaign id already exists' });
+    }
+    throw err;
+  }
   return jsonResponse(201, { campaign_id: campaignId, status: 'created' });
 }
 
-async function getCampaign(ctx: Context, campaignId: string) {
-  const result = await docClient.send(
-    new GetCommand({ TableName: ctx.campaignsTable, Key: { campaign_id: campaignId } }),
-  );
-  if (!result.Item) return jsonResponse(404, { error: 'Campaign not found' });
+async function getCampaign(ctx: Context, tenantId: string, campaignId: string) {
+  const owned = await requireOwnedCampaign(ctx, campaignId, tenantId);
+  if (!owned.ok) return owned.response;
   const metrics = await getCampaignMetrics(ctx, campaignId);
-  return jsonResponse(200, { ...result.Item, metrics });
+  return jsonResponse(200, { ...owned.item, metrics });
 }
 
-async function listCampaigns(ctx: Context) {
-  const result = await docClient.send(new ScanCommand({ TableName: ctx.campaignsTable }));
-  return jsonResponse(200, { campaigns: result.Items || [] });
+async function listCampaigns(ctx: Context, tenantId: string) {
+  const campaigns: Record<string, unknown>[] = [];
+  let startKey: Record<string, unknown> | undefined;
+  for (let page = 0; page < 50; page++) {
+    const result = await docClient.send(
+      new QueryCommand({
+        TableName: ctx.campaignsTable,
+        IndexName: TENANT_INDEX,
+        KeyConditionExpression: 'tenant_id = :tenant',
+        ExpressionAttributeValues: { ':tenant': tenantId },
+        ExclusiveStartKey: startKey,
+      }),
+    );
+    for (const item of result.Items || []) {
+      if (item.tenant_id === tenantId) campaigns.push(item);
+    }
+    startKey = result.LastEvaluatedKey as Record<string, unknown> | undefined;
+    if (!startKey) break;
+  }
+  return jsonResponse(200, { campaigns });
 }
 
 function renderTemplate(template: string, vars: Record<string, string>): string {
@@ -172,18 +245,32 @@ function renderTemplate(template: string, vars: Record<string, string>): string 
   });
 }
 
-async function sendTestCampaign(ctx: Context, campaignId: string, body: Record<string, unknown>) {
-  const campaign = await docClient.send(
-    new GetCommand({ TableName: ctx.campaignsTable, Key: { campaign_id: campaignId } }),
+async function recordTestSend(ctx: Context, tenantId: string, campaignId: string, to: string) {
+  const now = new Date().toISOString();
+  await docClient.send(
+    new PutCommand({
+      TableName: ctx.testSendsTable,
+      Item: {
+        campaign_id: campaignId,
+        test_send_id: ulid(),
+        tenant_id: tenantId,
+        to,
+        created_at: now,
+      },
+    }),
   );
-  if (!campaign.Item) return jsonResponse(404, { error: 'Campaign not found' });
+}
 
-  const to = (body.email as string || '').toLowerCase().trim();
+async function sendTestCampaign(ctx: Context, tenantId: string, campaignId: string, body: Record<string, unknown>) {
+  const owned = await requireOwnedCampaign(ctx, campaignId, tenantId);
+  if (!owned.ok) return owned.response;
+
+  const to = ((body.email as string) || '').toLowerCase().trim();
   if (!to || !isValidEmail(to)) {
     return jsonResponse(400, { error: 'A valid test email address is required' });
   }
 
-  const template = (campaign.Item.template || {}) as Record<string, string>;
+  const template = (owned.item.template || {}) as Record<string, string>;
   const vars: Record<string, string> = {
     contact_id: 'test-contact',
     recipient_id: 'test-recipient',
@@ -206,8 +293,8 @@ async function sendTestCampaign(ctx: Context, campaignId: string, body: Record<s
   try {
     await sesClient.send(
       new SendEmailCommand({
-        FromEmailAddress: campaign.Item.from_address as string,
-        ReplyToAddresses: campaign.Item.reply_to ? [(campaign.Item.reply_to as string)] : undefined,
+        FromEmailAddress: owned.item.from_address as string,
+        ReplyToAddresses: owned.item.reply_to ? [(owned.item.reply_to as string)] : undefined,
         Destination: { ToAddresses: [to] },
         Content: {
           Simple: {
@@ -218,18 +305,29 @@ async function sendTestCampaign(ctx: Context, campaignId: string, body: Record<s
             },
           },
         },
-        ConfigurationSetName: (campaign.Item.configuration_set_name as string) || process.env.DEFAULT_CONFIG_SET || 'lexara-bulk',
+        ConfigurationSetName: (owned.item.configuration_set_name as string) || process.env.DEFAULT_CONFIG_SET || 'lexara-bulk',
       }),
     );
-    return jsonResponse(200, { campaign_id: campaignId, sent: true, to });
-  } catch (err: any) {
-    return jsonResponse(502, { error: err.message || 'SES send failed' });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : 'SES send failed';
+    return jsonResponse(502, { error: message });
   }
+
+  try {
+    await recordTestSend(ctx, tenantId, campaignId, to);
+  } catch (err) {
+    console.error('Test send record failed:', err);
+    return jsonResponse(500, { error: 'Test email was sent but the send record could not be saved' });
+  }
+  return jsonResponse(200, { campaign_id: campaignId, sent: true, to });
 }
 
-async function updateCampaignState(ctx: Context, campaignId: string, body: Record<string, unknown>) {
+async function updateCampaignState(ctx: Context, tenantId: string, campaignId: string, body: Record<string, unknown>) {
+  const owned = await requireOwnedCampaign(ctx, campaignId, tenantId);
+  if (!owned.ok) return owned.response;
+
   const updates: string[] = [];
-  const values: Record<string, unknown> = {};
+  const values: Record<string, unknown> = { ':owner': tenantId };
   const names: Record<string, string> = {};
 
   if (typeof body.status === 'string') {
@@ -276,29 +374,54 @@ async function updateCampaignState(ctx: Context, campaignId: string, body: Recor
   values[':now'] = new Date().toISOString();
   updates.push('updated_at = :now');
 
-  const updateInput: any = {
+  const updateInput: {
+    TableName: string;
+    Key: { campaign_id: string };
+    UpdateExpression: string;
+    ExpressionAttributeValues: Record<string, unknown>;
+    ExpressionAttributeNames?: Record<string, string>;
+    ConditionExpression: string;
+  } = {
     TableName: ctx.campaignsTable,
     Key: { campaign_id: campaignId },
     UpdateExpression: 'SET ' + updates.join(', '),
     ExpressionAttributeValues: values,
+    ConditionExpression: 'tenant_id = :owner',
   };
   if (Object.keys(names).length > 0) {
     updateInput.ExpressionAttributeNames = names;
   }
 
-  await docClient.send(new UpdateCommand(updateInput));
+  try {
+    await docClient.send(new UpdateCommand(updateInput));
+  } catch (err) {
+    if (isConditionalCheckFailed(err)) return notFound();
+    throw err;
+  }
   return jsonResponse(200, { campaign_id: campaignId, updated: true });
 }
 
-async function listRecipients(ctx: Context, campaignId: string, query: APIGatewayProxyEventV2['queryStringParameters']) {
+async function listRecipients(ctx: Context, tenantId: string, campaignId: string, query: APIGatewayProxyEventV2['queryStringParameters']) {
+  const owned = await requireOwnedCampaign(ctx, campaignId, tenantId);
+  if (!owned.ok) return owned.response;
+
   const safeQuery = query || {};
   const status = safeQuery.status;
   const limit = parseInt(safeQuery.limit || '100', 10);
-  const params: any = {
+  const params: {
+    TableName: string;
+    IndexName: string;
+    KeyConditionExpression: string;
+    ExpressionAttributeValues: Record<string, unknown>;
+    ExpressionAttributeNames?: Record<string, string>;
+    FilterExpression: string;
+    Limit: number;
+  } = {
     TableName: ctx.recipientsTable,
     IndexName: 'by-status',
     KeyConditionExpression: 'campaign_id = :c',
-    ExpressionAttributeValues: { ':c': campaignId },
+    FilterExpression: 'attribute_not_exists(tenant_id) OR tenant_id = :tenant',
+    ExpressionAttributeValues: { ':c': campaignId, ':tenant': tenantId },
     Limit: limit,
   };
   if (status) {
@@ -307,7 +430,8 @@ async function listRecipients(ctx: Context, campaignId: string, query: APIGatewa
     params.ExpressionAttributeValues[':s'] = status;
   }
   const result = await docClient.send(new QueryCommand(params));
-  return jsonResponse(200, { recipients: result.Items || [], count: result.Count });
+  const recipients = (result.Items || []).filter((item) => visibleToTenant(item, tenantId));
+  return jsonResponse(200, { recipients, count: recipients.length });
 }
 
 async function getContactJourney(ctx: Context, contactId: string) {
@@ -331,7 +455,6 @@ async function getContactJourney(ctx: Context, contactId: string) {
 }
 
 async function getCampaignMetrics(ctx: Context, campaignId: string) {
-  // Count by status using by-status GSI
   const statuses = ['QUEUED', 'SENT', 'DELIVERED', 'BOUNCED', 'BOUNCE_TEMP', 'COMPLAINED', 'UNSUBSCRIBED'];
   const counts: Record<string, number> = {};
   await Promise.all(
@@ -376,13 +499,81 @@ function extractAttributes(raw: Record<string, unknown>): Record<string, string>
   return attributes;
 }
 
-async function addRecipients(ctx: Context, campaignId: string, body: Record<string, unknown>) {
+async function loadBatch(ctx: Context, listId: string): Promise<Record<string, unknown> | undefined> {
+  const existing = await docClient.send(new GetCommand({ TableName: ctx.listsTable, Key: { list_id: listId } }));
+  return existing.Item as Record<string, unknown> | undefined;
+}
+
+function batchConflict(
+  existing: Record<string, unknown> | undefined,
+  tenantId: string,
+  campaignId: string,
+): APIGatewayProxyResultV2 | null {
+  if (!existing) return null;
+  const owner = existing.tenant_id;
+  if (typeof owner === 'string' && owner && owner !== tenantId) return notFound();
+  const campaign = existing.campaign_id;
+  if (typeof campaign === 'string' && campaign && campaign !== campaignId) {
+    return jsonResponse(409, { error: 'Batch id is already in use' });
+  }
+  return null;
+}
+
+async function saveBatch(
+  ctx: Context,
+  listId: string,
+  tenantId: string,
+  campaignId: string,
+  now: string,
+  existing: Record<string, unknown> | undefined,
+) {
+  if (!existing) {
+    await docClient.send(
+      new PutCommand({
+        TableName: ctx.listsTable,
+        Item: {
+          list_id: listId,
+          campaign_id: campaignId,
+          tenant_id: tenantId,
+          source: 'admin-recipients',
+          created_at: now,
+          updated_at: now,
+        },
+        ConditionExpression: 'attribute_not_exists(list_id)',
+      }),
+    );
+    return;
+  }
+  await docClient.send(
+    new UpdateCommand({
+      TableName: ctx.listsTable,
+      Key: { list_id: listId },
+      UpdateExpression: 'SET tenant_id = :tenant, campaign_id = :campaign, updated_at = :now',
+      ConditionExpression: 'attribute_not_exists(tenant_id) OR tenant_id = :empty OR tenant_id = :tenant',
+      ExpressionAttributeValues: {
+        ':tenant': tenantId,
+        ':empty': '',
+        ':campaign': campaignId,
+        ':now': now,
+      },
+    }),
+  );
+}
+
+async function addRecipients(ctx: Context, tenantId: string, campaignId: string, body: Record<string, unknown>) {
+  const owned = await requireOwnedCampaign(ctx, campaignId, tenantId);
+  if (!owned.ok) return owned.response;
+
   const inputs = body.recipients as RecipientInput[] | undefined;
   if (!Array.isArray(inputs) || inputs.length === 0) {
     return jsonResponse(400, { error: 'recipients must be a non-empty array' });
   }
 
   const listId = (body.list_id as string) || `manual-${Date.now()}`;
+  const existingBatch = await loadBatch(ctx, listId);
+  const conflict = batchConflict(existingBatch, tenantId, campaignId);
+  if (conflict) return conflict;
+
   const now = new Date().toISOString();
   const seenEmails = new Set<string>();
   const contactsBatch: Record<string, unknown>[] = [];
@@ -463,6 +654,7 @@ async function addRecipients(ctx: Context, campaignId: string, body: Record<stri
       priority: providerPriority(provider),
       status: 'QUEUED',
       list_id: listId,
+      tenant_id: tenantId,
       created_at: now,
     });
     results.recipientsCreated++;
@@ -480,6 +672,12 @@ async function addRecipients(ctx: Context, campaignId: string, body: Record<stri
 
   if (contactsBatch.length > 0) await writeBatch(ctx.contactsTable, contactsBatch);
   if (recipientsBatch.length > 0) await writeBatch(ctx.recipientsTable, recipientsBatch);
+  try {
+    await saveBatch(ctx, listId, tenantId, campaignId, now, existingBatch);
+  } catch (err) {
+    if (isConditionalCheckFailed(err)) return notFound();
+    throw err;
+  }
 
   return jsonResponse(201, { campaign_id: campaignId, list_id: listId, results });
 }
@@ -526,15 +724,18 @@ async function writeBatch(tableName: string, items: Record<string, unknown>[]) {
   }
 }
 
-async function getBatchMetrics(ctx: Context, campaignId: string, batchId: string) {
+async function getBatchMetrics(ctx: Context, tenantId: string, campaignId: string, batchId: string) {
+  const owned = await requireOwnedCampaign(ctx, campaignId, tenantId);
+  if (!owned.ok) return owned.response;
+
   const result = await docClient.send(
     new ScanCommand({
       TableName: ctx.recipientsTable,
-      FilterExpression: 'campaign_id = :c AND list_id = :b',
-      ExpressionAttributeValues: { ':c': campaignId, ':b': batchId },
+      FilterExpression: 'campaign_id = :c AND list_id = :b AND (attribute_not_exists(tenant_id) OR tenant_id = :tenant)',
+      ExpressionAttributeValues: { ':c': campaignId, ':b': batchId, ':tenant': tenantId },
     }),
   );
-  const recipients = result.Items || [];
+  const recipients = (result.Items || []).filter((item) => visibleToTenant(item, tenantId));
   const metrics: Record<string, number> = {};
   for (const r of recipients) {
     const status = (r.status as string) || 'UNKNOWN';
@@ -543,26 +744,51 @@ async function getBatchMetrics(ctx: Context, campaignId: string, batchId: string
   return jsonResponse(200, { campaign_id: campaignId, batch_id: batchId, metrics, total: recipients.length });
 }
 
+function parseBody(event: APIGatewayProxyEventV2): { ok: true; body: Record<string, unknown> } | { ok: false; response: APIGatewayProxyResultV2 } {
+  if (!event.body) return { ok: true, body: {} };
+  try {
+    const text = Buffer.from(event.body, event.isBase64Encoded ? 'base64' : 'utf-8').toString('utf-8');
+    const parsed = JSON.parse(text) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, response: jsonResponse(400, { error: 'Request body must be a JSON object' }) };
+    }
+    return { ok: true, body: parsed as Record<string, unknown> };
+  } catch {
+    return { ok: false, response: jsonResponse(400, { error: 'Request body must be JSON' }) };
+  }
+}
+
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
-  if (!await authorize(event)) {
+  // One shared admin key. There is no separately keyed operator route that
+  // may omit the tenant header.
+  if (!(await authorize(event))) {
     return jsonResponse(401, { error: 'Unauthorized' });
   }
 
-  const ctx = getContext();
+  const tenantId = tenantIdFromHeaders(event.headers);
+  if (!tenantId) {
+    return jsonResponse(400, { error: 'X-Cloudswift-Tenant-Id header is required' });
+  }
+
   const method = event.requestContext.http.method;
   const path = event.rawPath || '';
-  const body = event.body ? JSON.parse(Buffer.from(event.body, event.isBase64Encoded ? 'base64' : 'utf-8').toString('utf-8')) : {};
+  const parsed = parseBody(event);
+  if (!parsed.ok) return parsed.response;
+  const body = parsed.body;
   const query = event.queryStringParameters || {};
 
   try {
-    if (path === '/campaigns' && method === 'POST') return await createCampaign(ctx, body);
-    if (path === '/campaigns' && method === 'GET') return await listCampaigns(ctx);
-    if (path.match(/^\/campaigns\/[^/]+$/) && method === 'GET') return await getCampaign(ctx, path.split('/')[2]);
-    if (path.match(/^\/campaigns\/[^/]+$/) && method === 'PATCH') return await updateCampaignState(ctx, path.split('/')[2], body);
-    if (path.match(/^\/campaigns\/[^/]+\/recipients$/) && method === 'GET') return await listRecipients(ctx, path.split('/')[2], query);
-    if (path.match(/^\/campaigns\/[^/]+\/recipients$/) && method === 'POST') return await addRecipients(ctx, path.split('/')[2], body);
-    if (path.match(/^\/campaigns\/[^/]+\/test-send$/) && method === 'POST') return await sendTestCampaign(ctx, path.split('/')[2], body);
-    if (path.match(/^\/campaigns\/[^/]+\/batches\/[^/]+$/) && method === 'GET') return await getBatchMetrics(ctx, path.split('/')[2], path.split('/')[4]);
+    const ctx = getContext();
+    if (path === '/campaigns' && method === 'POST') return await createCampaign(ctx, tenantId, body);
+    if (path === '/campaigns' && method === 'GET') return await listCampaigns(ctx, tenantId);
+    if (path.match(/^\/campaigns\/[^/]+$/) && method === 'GET') return await getCampaign(ctx, tenantId, path.split('/')[2]);
+    if (path.match(/^\/campaigns\/[^/]+$/) && method === 'PATCH') return await updateCampaignState(ctx, tenantId, path.split('/')[2], body);
+    if (path.match(/^\/campaigns\/[^/]+\/recipients$/) && method === 'GET') return await listRecipients(ctx, tenantId, path.split('/')[2], query);
+    if (path.match(/^\/campaigns\/[^/]+\/recipients$/) && method === 'POST') return await addRecipients(ctx, tenantId, path.split('/')[2], body);
+    if (path.match(/^\/campaigns\/[^/]+\/test-send$/) && method === 'POST') return await sendTestCampaign(ctx, tenantId, path.split('/')[2], body);
+    if (path.match(/^\/campaigns\/[^/]+\/batches\/[^/]+$/) && method === 'GET') {
+      return await getBatchMetrics(ctx, tenantId, path.split('/')[2], path.split('/')[4]);
+    }
     if (path.match(/^\/contacts\/[^/]+$/) && method === 'GET') return await getContactJourney(ctx, path.split('/')[2]);
 
     return jsonResponse(404, { error: 'Not found' });

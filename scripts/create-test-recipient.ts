@@ -10,9 +10,10 @@ const secretArn = process.env.TOKEN_KEYS_SECRET_ARN || '';
 const contactsTable = process.env.CONTACTS_TABLE || '';
 const recipientsTable = process.env.RECIPIENTS_TABLE || '';
 const unsubTokensTable = process.env.UNSUB_TOKENS_TABLE || '';
+const tenantId = process.env.TENANT_ID || '';
 
-if (!secretArn || !contactsTable || !recipientsTable || !unsubTokensTable) {
-  console.error('Set TOKEN_KEYS_SECRET_ARN, CONTACTS_TABLE, RECIPIENTS_TABLE, UNSUB_TOKENS_TABLE');
+if (!secretArn || !contactsTable || !recipientsTable || !unsubTokensTable || !tenantId) {
+  console.error('Set TOKEN_KEYS_SECRET_ARN, CONTACTS_TABLE, RECIPIENTS_TABLE, UNSUB_TOKENS_TABLE, TENANT_ID');
   process.exit(1);
 }
 
@@ -66,6 +67,7 @@ async function main() {
         provider: 'google',
         priority: 3,
         status: 'QUEUED',
+        tenant_id: tenantId,
         created_at: new Date().toISOString(),
       },
     }),

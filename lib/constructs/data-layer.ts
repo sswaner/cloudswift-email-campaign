@@ -28,6 +28,7 @@ export class DataLayer extends Construct {
   public readonly seedMailboxesTable: dynamodb.Table;
   public readonly placementResultsTable: dynamodb.Table;
   public readonly unsubTokensRevokedTable: dynamodb.Table;
+  public readonly testSendsTable: dynamodb.Table;
 
   public readonly glueDatabase: glue.CfnDatabase;
 
@@ -108,6 +109,14 @@ export class DataLayer extends Construct {
       tableName: `${config.tenantName}-campaigns`,
       partitionKey: { name: 'campaign_id', type: dynamodb.AttributeType.STRING },
     });
+    // Additive GSI. The table key is unchanged. Items with no tenant_id stay
+    // out of the index until the backfill sets one.
+    this.campaignsTable.addGlobalSecondaryIndex({
+      indexName: 'by-tenant',
+      partitionKey: { name: 'tenant_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'campaign_id', type: dynamodb.AttributeType.STRING },
+      projectionType: dynamodb.ProjectionType.ALL,
+    });
 
     this.recipientsTable = new dynamodb.Table(this, 'Recipients', {
       ...tableDefaults,
@@ -165,6 +174,20 @@ export class DataLayer extends Construct {
       ...tableDefaults,
       tableName: `${config.tenantName}-unsub-tokens-revoked`,
       partitionKey: { name: 'kid', type: dynamodb.AttributeType.STRING },
+    });
+
+    // New table. Does not replace or rewrite any existing table.
+    this.testSendsTable = new dynamodb.Table(this, 'TestSends', {
+      ...tableDefaults,
+      tableName: `${config.tenantName}-test-sends`,
+      partitionKey: { name: 'campaign_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'test_send_id', type: dynamodb.AttributeType.STRING },
+    });
+    this.testSendsTable.addGlobalSecondaryIndex({
+      indexName: 'by-tenant',
+      partitionKey: { name: 'tenant_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'created_at', type: dynamodb.AttributeType.STRING },
+      projectionType: dynamodb.ProjectionType.ALL,
     });
 
     // Glue database for Athena

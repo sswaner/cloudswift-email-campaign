@@ -9,9 +9,10 @@ import {
 
 const API_ENDPOINT = process.env.LEXARA_ADMIN_API_ENDPOINT || '';
 const API_KEY = process.env.LEXARA_ADMIN_API_KEY || '';
+const TENANT_ID = process.env.CLOUDSWIFT_TENANT_ID || '';
 
-if (!API_ENDPOINT || !API_KEY) {
-  console.error('Set LEXARA_ADMIN_API_ENDPOINT and LEXARA_ADMIN_API_KEY');
+if (!API_ENDPOINT || !API_KEY || !TENANT_ID) {
+  console.error('Set LEXARA_ADMIN_API_ENDPOINT, LEXARA_ADMIN_API_KEY, and CLOUDSWIFT_TENANT_ID');
   process.exit(1);
 }
 
@@ -22,6 +23,7 @@ async function api(path: string, options: RequestInit = {}) {
     headers: {
       'Content-Type': 'application/json',
       'x-api-key': API_KEY,
+      'X-Cloudswift-Tenant-Id': TENANT_ID,
       ...options.headers,
     },
   });
@@ -36,7 +38,7 @@ async function api(path: string, options: RequestInit = {}) {
 const tools: Tool[] = [
   {
     name: 'list_campaigns',
-    description: 'List all email campaigns in the Lexara account',
+    description: 'List email campaigns owned by the configured Cloudswift tenant',
     inputSchema: { type: 'object', properties: {}, required: [] },
   },
   {

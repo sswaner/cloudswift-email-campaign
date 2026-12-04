@@ -58,6 +58,10 @@ npx cdk bootstrap
 npx cdk deploy
 ```
 
+## Tenant isolation
+
+Each campaign belongs to one Cloudswift tenant. The admin API requires `X-Cloudswift-Tenant-Id` on every authenticated request and returns only that tenant's campaigns. The Reach website proxy must send the signed-in session's tenant id in that header. Schema changes are additive and are not applied by this repository change. See [docs/tenant-ownership.md](docs/tenant-ownership.md).
+
 ## Status
 
 Phase 1 in progress: SES foundation, data layer, event lake.

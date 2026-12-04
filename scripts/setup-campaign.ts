@@ -3,9 +3,10 @@ import { DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb';
 
 const region = process.env.AWS_REGION || 'us-east-1';
 const campaignsTable = process.env.CAMPAIGNS_TABLE || '';
+const tenantId = process.env.TENANT_ID || '';
 
-if (!campaignsTable) {
-  console.error('Set CAMPAIGNS_TABLE');
+if (!campaignsTable || !tenantId) {
+  console.error('Set CAMPAIGNS_TABLE and TENANT_ID');
   process.exit(1);
 }
 
@@ -20,6 +21,7 @@ async function main() {
       TableName: campaignsTable,
       Item: {
         campaign_id: campaignId,
+        tenant_id: tenantId,
         name: 'Michigan Bar Outreach',
         description: 'Initial outreach to Michigan Bar attorneys',
         from_address: 'Amy, Lexara <amy@lexara.vip>',

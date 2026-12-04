@@ -58,6 +58,11 @@ export class McpService extends Construct {
         environment: {
           LEXARA_ADMIN_API_ENDPOINT: adminApiEndpoint,
           PORT: '3000',
+          // Set in the deploy environment. Not a value checked into the repo.
+          // The container exits until this is the Cloudswift tenant the operator MCP may see.
+          ...(process.env.CLOUDSWIFT_TENANT_ID
+            ? { CLOUDSWIFT_TENANT_ID: process.env.CLOUDSWIFT_TENANT_ID }
+            : {}),
         },
         secrets: {
           LEXARA_ADMIN_API_KEY: ecs.Secret.fromSecretsManager(adminApiKeySecret),

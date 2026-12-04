@@ -14,6 +14,7 @@ interface Context {
   recipientsTable: string;
   suppressionTable: string;
   listsTable: string;
+  campaignsTable: string;
   defaultCampaignId: string;
   defaultProvider: string;
 }
@@ -24,6 +25,7 @@ function getContext(campaignId?: string): Context {
     recipientsTable: requireEnv('RECIPIENTS_TABLE'),
     suppressionTable: requireEnv('SUPPRESSION_TABLE'),
     listsTable: requireEnv('LISTS_TABLE'),
+    campaignsTable: requireEnv('CAMPAIGNS_TABLE'),
     defaultCampaignId: campaignId || process.env.DEFAULT_CAMPAIGN_ID || 'michigan-bar-2026',
     defaultProvider: process.env.DEFAULT_PROVIDER || 'unknown',
   };
@@ -53,6 +55,17 @@ function detectProvider(domain: string): string {
 
 function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+async function campaignTenantId(ctx: Context): Promise<string | undefined> {
+  const result = await docClient.send(
+    new GetCommand({
+      TableName: ctx.campaignsTable,
+      Key: { campaign_id: ctx.defaultCampaignId },
+    }),
+  );
+  const tenantId = result.Item?.tenant_id;
+  return typeof tenantId === 'string' && tenantId.trim() ? tenantId.trim() : undefined;
 }
 
 interface ParsedRow {
@@ -172,6 +185,7 @@ export const handler: S3Handler = async (event: S3Event) => {
     const head = await s3Client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
     const campaignId = head.Metadata?.['campaign-id'] || head.Metadata?.['campaign_id'];
     const ctx = getContext(campaignId);
+    const tenantId = await campaignTenantId(ctx);
     console.log(`Campaign: ${ctx.defaultCampaignId}`);
 
     const obj = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
@@ -262,6 +276,7 @@ export const handler: S3Handler = async (event: S3Event) => {
         priority: providerPriority(provider),
         status: 'QUEUED',
         list_id: listId,
+        ...(tenantId ? { tenant_id: tenantId } : {}),
         created_at: now,
       });
       results.recipientsCreated++;
@@ -294,6 +309,7 @@ export const handler: S3Handler = async (event: S3Event) => {
                   s3_bucket: bucket,
                   imported_at: now,
                   campaign_id: ctx.defaultCampaignId,
+                  ...(tenantId ? { tenant_id: tenantId } : {}),
                   stats: {
                     processed: results.processed,
                     valid: results.valid,
