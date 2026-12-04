@@ -185,10 +185,18 @@ async function sendTestCampaign(ctx: Context, campaignId: string, body: Record<s
 
   const template = (campaign.Item.template || {}) as Record<string, string>;
   const vars: Record<string, string> = {
+    contact_id: 'test-contact',
+    recipient_id: 'test-recipient',
     first_name: (body.first_name as string) || 'there',
+    last_name: 'Doe',
     company: (body.company as string) || 'your firm',
+    title: '',
+    city: '',
+    state: '',
+    phone: '',
     unsubscribe_url: 'https://unsub.lexara.vip/test',
-    unsubscribe_email: 'unsubscribe@optout.lexara.vip',
+    oneclick_url: 'https://unsub.lexara.vip/test',
+    mailto_unsubscribe: 'unsubscribe@optout.lexara.vip',
   };
 
   const subject = renderTemplate(template.subject || 'Test', vars);
