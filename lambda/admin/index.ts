@@ -303,16 +303,22 @@ async function listRecipients(ctx: Context, campaignId: string, query: APIGatewa
 }
 
 async function getContactJourney(ctx: Context, contactId: string) {
-  const [contactResult, eventsResult] = await Promise.all([
-    docClient.send(new GetCommand({ TableName: ctx.contactsTable, Key: { contact_id: contactId } })),
-    docClient.send(
-      new QueryCommand({
-        TableName: ctx.subscriptionLedgerTable,
-        KeyConditionExpression: 'email_hash = :h',
-        ExpressionAttributeValues: { ':h': contactId }, // placeholder; would need email hash
-      }),
-    ),
-  ]);
+  const contactResult = await docClient.send(
+    new GetCommand({ TableName: ctx.contactsTable, Key: { contact_id: contactId } }),
+  );
+  if (!contactResult.Item) {
+    return jsonResponse(404, { error: 'Contact not found' });
+  }
+  const emailHash = contactResult.Item.email_hash as string | undefined;
+  const eventsResult = emailHash
+    ? await docClient.send(
+        new QueryCommand({
+          TableName: ctx.subscriptionLedgerTable,
+          KeyConditionExpression: 'email_hash = :h',
+          ExpressionAttributeValues: { ':h': emailHash },
+        }),
+      )
+    : { Items: [] };
   return jsonResponse(200, { contact: contactResult.Item, events: eventsResult.Items || [] });
 }
 
@@ -473,16 +479,29 @@ function providerPriority(provider: string): number {
 }
 
 async function writeBatch(tableName: string, items: Record<string, unknown>[]) {
-  const chunks = [];
+  const chunks: Record<string, unknown>[][] = [];
   for (let i = 0; i < items.length; i += 25) {
     chunks.push(items.slice(i, i + 25));
   }
   for (const chunk of chunks) {
-    await docClient.send(
-      new BatchWriteCommand({
-        RequestItems: { [tableName]: chunk.map((item) => ({ PutRequest: { Item: item } })) },
-      }),
-    );
+    let unprocessed: Record<string, unknown>[] | undefined = chunk;
+    for (let attempt = 0; attempt < 5 && unprocessed && unprocessed.length > 0; attempt++) {
+      if (attempt > 0) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(1000 * 2 ** attempt, 8000)));
+      }
+      const result: { UnprocessedItems?: Record<string, { PutRequest?: { Item?: Record<string, unknown> } }[]> } = await docClient.send(
+        new BatchWriteCommand({
+          RequestItems: { [tableName]: unprocessed.map((item) => ({ PutRequest: { Item: item } })) },
+        }),
+      );
+      const returned = result.UnprocessedItems?.[tableName];
+      unprocessed = returned
+        ?.map((req) => req.PutRequest?.Item)
+        .filter((item): item is Record<string, unknown> => !!item);
+    }
+    if (unprocessed && unprocessed.length > 0) {
+      throw new Error(`Failed to write ${unprocessed.length} items to ${tableName}`);
+    }
   }
 }
 

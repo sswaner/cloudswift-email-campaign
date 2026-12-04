@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express, { Request, Response } from 'express';
 
 const app = express();
@@ -35,8 +36,12 @@ function checkAuth(req: Request, res: Response): boolean {
   if (!AUTH_TOKEN) return true;
   const fromHeader = req.headers.authorization?.replace('Bearer ', '');
   const fromQuery = typeof req.query.token === 'string' ? req.query.token : undefined;
-  const provided = fromHeader || fromQuery;
-  if (provided !== AUTH_TOKEN) {
+  const provided = fromHeader || fromQuery || '';
+  if (provided.length !== AUTH_TOKEN.length) {
+    res.status(401).json({ error: 'Unauthorized' });
+    return false;
+  }
+  if (!crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(AUTH_TOKEN))) {
     res.status(401).json({ error: 'Unauthorized' });
     return false;
   }
