@@ -4,6 +4,7 @@ import * as lambda from 'aws-cdk-lib/aws-lambda-nodejs';
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as apigwv2 from 'aws-cdk-lib/aws-apigatewayv2';
 import * as apigwv2int from 'aws-cdk-lib/aws-apigatewayv2-integrations';
+import * as ses from 'aws-cdk-lib/aws-ses';
 
 import { Construct } from 'constructs';
 import { EmailCampaignConfig } from '../config';
@@ -16,6 +17,7 @@ export interface AdminServiceProps {
   listsTable: dynamodb.ITable;
   suppressionTable: dynamodb.ITable;
   subscriptionLedgerTable: dynamodb.ITable;
+  emailIdentity: ses.IEmailIdentity;
 }
 
 export class AdminService extends Construct {
@@ -49,7 +51,7 @@ export class AdminService extends Construct {
         LISTS_TABLE: listsTable.tableName,
         SUPPRESSION_TABLE: suppressionTable.tableName,
         SUBSCRIPTION_LEDGER_TABLE: subscriptionLedgerTable.tableName,
-        DEFAULT_FROM_ADDRESS: `${config.fromDisplayName} <${config.fromLocalPart}@${config.domain}>`,
+        DEFAULT_FROM_ADDRESS: `"${config.fromDisplayName}" <${config.fromLocalPart}@${config.domain}>`,
         DEFAULT_REPLY_TO: config.replyToAddress,
         DEFAULT_CONFIG_SET: config.configurationSetName,
         ADMIN_API_KEY_SECRET_ARN: this.apiKeySecret.secretArn,
@@ -69,6 +71,21 @@ export class AdminService extends Construct {
     subscriptionLedgerTable.grantReadData(this.function);
 
     this.apiKeySecret.grantRead(this.function);
+
+    this.function.addToRolePolicy(
+      new cdk.aws_iam.PolicyStatement({
+        actions: ['ses:SendEmail'],
+        resources: [props.emailIdentity.emailIdentityArn],
+      }),
+    );
+    this.function.addToRolePolicy(
+      new cdk.aws_iam.PolicyStatement({
+        actions: ['ses:SendEmail'],
+        resources: [
+          `arn:aws:ses:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:configuration-set/${props.config.configurationSetName}`,
+        ],
+      }),
+    );
 
     this.api = new apigwv2.HttpApi(this, 'AdminApi', {
       apiName: `${config.tenantName}-admin-api`,

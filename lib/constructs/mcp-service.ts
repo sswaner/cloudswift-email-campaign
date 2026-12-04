@@ -57,11 +57,11 @@ export class McpService extends Construct {
         containerPort: 3000,
         environment: {
           LEXARA_ADMIN_API_ENDPOINT: adminApiEndpoint,
-          MCP_AUTH_TOKEN: mcpAuthToken.secretValue.unsafeUnwrap(),
           PORT: '3000',
         },
         secrets: {
           LEXARA_ADMIN_API_KEY: ecs.Secret.fromSecretsManager(adminApiKeySecret),
+          MCP_AUTH_TOKEN: ecs.Secret.fromSecretsManager(mcpAuthToken),
         },
       },
       memoryLimitMiB: 512,

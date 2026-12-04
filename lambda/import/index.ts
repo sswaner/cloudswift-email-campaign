@@ -64,8 +64,19 @@ interface ParsedRow {
   phone?: string;
   city?: string;
   state?: string;
-  [key: string]: string | undefined;
+  attributes?: Record<string, string>;
+  [key: string]: string | Record<string, string> | undefined;
 }
+
+const KNOWN_COLUMNS = new Set([
+  'email', 'e-mail', 'email address', 'email_address', 'mail',
+  'first_name', 'firstname', 'first name', 'first', 'fname',
+  'last_name', 'lastname', 'last name', 'last', 'lname',
+  'company', 'organization', 'firm', 'employer', 'company_name',
+  'title', 'job_title', 'job title', 'position',
+  'phone', 'phone_number', 'phone number', 'telephone',
+  'city', 'state', 'province',
+]);
 
 function normalizeRow(record: Record<string, string>): ParsedRow {
   const find = (names: string[]): string | undefined => {
@@ -76,6 +87,14 @@ function normalizeRow(record: Record<string, string>): ParsedRow {
     return undefined;
   };
 
+  const attributes: Record<string, string> = {};
+  for (const [key, value] of Object.entries(record)) {
+    const normalizedKey = key.toLowerCase().trim();
+    if (!KNOWN_COLUMNS.has(normalizedKey) && value.trim()) {
+      attributes[normalizedKey] = value.trim();
+    }
+  }
+
   return {
     email: find(['email', 'e-mail', 'email address', 'email_address', 'mail']) || '',
     firstName: find(['first_name', 'firstname', 'first name', 'first', 'fname']),
@@ -85,6 +104,7 @@ function normalizeRow(record: Record<string, string>): ParsedRow {
     phone: find(['phone', 'phone_number', 'phone number', 'telephone']),
     city: find(['city']),
     state: find(['state', 'province']),
+    attributes,
     ...record,
   };
 }
@@ -221,6 +241,7 @@ export const handler: S3Handler = async (event: S3Event) => {
           phone: row.phone || null,
           city: row.city || null,
           state: row.state || null,
+          attributes: row.attributes || {},
           provider,
           first_seen_at: now,
           updated_at: now,

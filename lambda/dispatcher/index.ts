@@ -165,6 +165,8 @@ function buildEmailBody(
 
   const vars: Record<string, string> = {
     email: (recipient.email as string) || '',
+    contact_id: (contact?.contact_id as string) || '',
+    recipient_id: (recipient.recipient_id as string) || '',
     first_name: (contact?.first_name as string) || '',
     last_name: (contact?.last_name as string) || '',
     company: (contact?.company as string) || '',
@@ -175,6 +177,7 @@ function buildEmailBody(
     unsubscribe_url: unsubUrl,
     oneclick_url: oneClickUrl,
     mailto_unsubscribe: mailtoAddr,
+    ...(contact?.attributes as Record<string, string> || {}),
   };
 
   return {
