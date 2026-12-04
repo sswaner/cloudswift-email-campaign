@@ -55,6 +55,7 @@ interface Cmd {
     Item?: Record<string, unknown>;
     UpdateExpression?: string;
     ConditionExpression?: string;
+    FilterExpression?: string;
     ExpressionAttributeValues?: Record<string, unknown>;
     RequestItems?: Record<string, { PutRequest?: { Item?: Record<string, unknown> } }[]>;
   };
@@ -377,12 +378,15 @@ test('recipients and batches are stamped and another tenant batch is not written
   const recipient = recipientWrite?.input.RequestItems?.recipients?.[0]?.PutRequest?.Item;
   expect(recipient?.tenant_id).toBe('tenant-a');
   expect(recipient?.campaign_id).toBe('camp-a');
-  const batch = calls.find((cmd) => cmd.kind === 'Put' && cmd.input.TableName === 'lists');
+  const batchIndex = calls.findIndex((cmd) => cmd.kind === 'Put' && cmd.input.TableName === 'lists');
+  const recipientIndex = calls.findIndex((cmd) => cmd.kind === 'BatchWrite' && cmd.input.RequestItems?.recipients);
+  const batch = calls[batchIndex];
   expect(batch?.input.Item).toMatchObject({
     list_id: 'batch-1',
     campaign_id: 'camp-a',
     tenant_id: 'tenant-a',
   });
+  expect(recipientIndex).toBeGreaterThan(batchIndex);
 
   calls.length = 0;
   lists['taken'] = { list_id: 'taken', tenant_id: 'tenant-b', campaign_id: 'camp-b' };
@@ -396,23 +400,57 @@ test('recipients and batches are stamped and another tenant batch is not written
   expect(calls.some((cmd) => cmd.kind === 'BatchWrite' || cmd.kind === 'Put' || cmd.kind === 'Update')).toBe(false);
 });
 
+test('a lost batch claim writes no recipients', async () => {
+  ddbSend.mockImplementation(async (cmd: Cmd) => {
+    calls.push(cmd);
+    if (cmd.kind === 'Get' && cmd.input.TableName === 'campaigns') {
+      return { Item: campaigns['camp-a'] };
+    }
+    if (cmd.kind === 'Get') return {};
+    if (cmd.kind === 'Put' && cmd.input.TableName === 'lists') {
+      const error = new Error('exists');
+      error.name = 'ConditionalCheckFailedException';
+      throw error;
+    }
+    return {};
+  });
+  const response = await call({
+    method: 'POST',
+    path: '/campaigns/camp-a/recipients',
+    tenant: 'tenant-a',
+    body: { recipients: [{ email: 'person@example.com' }], list_id: 'batch-1' },
+  });
+  expect(response.status).toBe(404);
+  expect(response.body).toEqual({ error: 'Campaign not found' });
+  expect(calls.some((cmd) => cmd.kind === 'BatchWrite')).toBe(false);
+});
+
 test('recipient list and batch metrics omit another tenant inside the campaign', async () => {
   recipientQueryItems = [
     { recipient_id: 'r1', tenant_id: 'tenant-a', status: 'QUEUED', email: 'a@example.com' },
     { recipient_id: 'r2', tenant_id: 'tenant-b', status: 'SENT', email: 'b@example.com' },
     { recipient_id: 'r3', status: 'DELIVERED', email: 'legacy@example.com' },
+    { recipient_id: 'r4', tenant_id: '', status: 'BOUNCED', email: 'blank@example.com' },
   ];
   const listed = await call({ method: 'GET', path: '/campaigns/camp-a/recipients', tenant: 'tenant-a' });
   expect(listed.status).toBe(200);
   const ids = (listed.body.recipients as { recipient_id: string }[]).map((item) => item.recipient_id);
-  expect(ids).toEqual(['r1', 'r3']);
+  expect(ids).toEqual(['r1', 'r3', 'r4']);
   expect(JSON.stringify(listed.body)).not.toContain('b@example.com');
+  const recipientQuery = calls.find((cmd) => cmd.kind === 'Query' && cmd.input.IndexName === 'by-status');
+  expect(recipientQuery?.input.FilterExpression).toBe(
+    'attribute_not_exists(tenant_id) OR tenant_id = :empty OR tenant_id = :tenant',
+  );
+  expect(recipientQuery?.input.ExpressionAttributeValues?.[':empty']).toBe('');
 
   scanItems = recipientQueryItems;
   const metrics = await call({ method: 'GET', path: '/campaigns/camp-a/batches/batch-1', tenant: 'tenant-a' });
   expect(metrics.status).toBe(200);
-  expect(metrics.body.total).toBe(2);
-  expect(metrics.body.metrics).toEqual({ QUEUED: 1, DELIVERED: 1 });
+  expect(metrics.body.total).toBe(3);
+  expect(metrics.body.metrics).toEqual({ QUEUED: 1, DELIVERED: 1, BOUNCED: 1 });
+  const scan = calls.find((cmd) => cmd.kind === 'Scan');
+  expect(scan?.input.FilterExpression).toContain('tenant_id = :empty');
+  expect(scan?.input.ExpressionAttributeValues?.[':empty']).toBe('');
 });
 
 test('contact reads still require the tenant header', async () => {

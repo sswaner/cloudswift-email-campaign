@@ -227,6 +227,8 @@ async function listCampaigns(ctx: Context, tenantId: string) {
         ExclusiveStartKey: startKey,
       }),
     );
+    // The GSI partition key already limits this page to :tenant. The check
+    // below drops a mixed page so another tenant cannot leak through.
     for (const item of result.Items || []) {
       if (item.tenant_id === tenantId) campaigns.push(item);
     }
@@ -420,8 +422,8 @@ async function listRecipients(ctx: Context, tenantId: string, campaignId: string
     TableName: ctx.recipientsTable,
     IndexName: 'by-status',
     KeyConditionExpression: 'campaign_id = :c',
-    FilterExpression: 'attribute_not_exists(tenant_id) OR tenant_id = :tenant',
-    ExpressionAttributeValues: { ':c': campaignId, ':tenant': tenantId },
+    FilterExpression: 'attribute_not_exists(tenant_id) OR tenant_id = :empty OR tenant_id = :tenant',
+    ExpressionAttributeValues: { ':c': campaignId, ':empty': '', ':tenant': tenantId },
     Limit: limit,
   };
   if (status) {
@@ -575,6 +577,14 @@ async function addRecipients(ctx: Context, tenantId: string, campaignId: string,
   if (conflict) return conflict;
 
   const now = new Date().toISOString();
+  // Claim the batch before any recipient write. A lost race returns 404
+  // with no recipient rows left behind.
+  try {
+    await saveBatch(ctx, listId, tenantId, campaignId, now, existingBatch);
+  } catch (err) {
+    if (isConditionalCheckFailed(err)) return notFound();
+    throw err;
+  }
   const seenEmails = new Set<string>();
   const contactsBatch: Record<string, unknown>[] = [];
   const recipientsBatch: Record<string, unknown>[] = [];
@@ -672,12 +682,6 @@ async function addRecipients(ctx: Context, tenantId: string, campaignId: string,
 
   if (contactsBatch.length > 0) await writeBatch(ctx.contactsTable, contactsBatch);
   if (recipientsBatch.length > 0) await writeBatch(ctx.recipientsTable, recipientsBatch);
-  try {
-    await saveBatch(ctx, listId, tenantId, campaignId, now, existingBatch);
-  } catch (err) {
-    if (isConditionalCheckFailed(err)) return notFound();
-    throw err;
-  }
 
   return jsonResponse(201, { campaign_id: campaignId, list_id: listId, results });
 }
@@ -731,8 +735,8 @@ async function getBatchMetrics(ctx: Context, tenantId: string, campaignId: strin
   const result = await docClient.send(
     new ScanCommand({
       TableName: ctx.recipientsTable,
-      FilterExpression: 'campaign_id = :c AND list_id = :b AND (attribute_not_exists(tenant_id) OR tenant_id = :tenant)',
-      ExpressionAttributeValues: { ':c': campaignId, ':b': batchId, ':tenant': tenantId },
+      FilterExpression: 'campaign_id = :c AND list_id = :b AND (attribute_not_exists(tenant_id) OR tenant_id = :empty OR tenant_id = :tenant)',
+      ExpressionAttributeValues: { ':c': campaignId, ':b': batchId, ':empty': '', ':tenant': tenantId },
     }),
   );
   const recipients = (result.Items || []).filter((item) => visibleToTenant(item, tenantId));
