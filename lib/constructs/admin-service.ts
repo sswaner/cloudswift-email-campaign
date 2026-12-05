@@ -5,6 +5,7 @@ import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as apigwv2 from 'aws-cdk-lib/aws-apigatewayv2';
 import * as apigwv2int from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import * as ses from 'aws-cdk-lib/aws-ses';
+import * as sqs from 'aws-cdk-lib/aws-sqs';
 
 import { Construct } from 'constructs';
 import { EmailCampaignConfig } from '../config';
@@ -19,6 +20,7 @@ export interface AdminServiceProps {
   subscriptionLedgerTable: dynamodb.ITable;
   sendingIdentitiesTable: dynamodb.ITable;
   emailIdentity: ses.IEmailIdentity;
+  contactEnhancementQueue?: sqs.IQueue;
 }
 
 export class AdminService extends Construct {
@@ -53,10 +55,11 @@ export class AdminService extends Construct {
         SUPPRESSION_TABLE: suppressionTable.tableName,
         SUBSCRIPTION_LEDGER_TABLE: subscriptionLedgerTable.tableName,
         SENDING_IDENTITIES_TABLE: sendingIdentitiesTable.tableName,
-        ...(config.neutralConfigurationSetName
-          ? { NEUTRAL_CONFIGURATION_SET: config.neutralConfigurationSetName }
-          : {}),
+        DEFAULT_FROM_ADDRESS: `"${config.fromDisplayName}" <${config.fromLocalPart}@${config.domain}>`,
+        DEFAULT_REPLY_TO: config.replyToAddress,
+        DEFAULT_CONFIG_SET: config.configurationSetName,
         ADMIN_API_KEY_SECRET_ARN: this.apiKeySecret.secretArn,
+        CONTACT_ENHANCEMENT_QUEUE_URL: props.contactEnhancementQueue?.queueUrl ?? '',
       },
       bundling: {
         minify: true,
@@ -74,6 +77,10 @@ export class AdminService extends Construct {
     sendingIdentitiesTable.grantReadData(this.function);
 
     this.apiKeySecret.grantRead(this.function);
+
+    if (props.contactEnhancementQueue) {
+      props.contactEnhancementQueue.grantSendMessages(this.function);
+    }
 
     this.function.addToRolePolicy(
       new cdk.aws_iam.PolicyStatement({

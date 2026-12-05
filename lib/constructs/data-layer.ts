@@ -3,12 +3,13 @@ import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as glue from 'aws-cdk-lib/aws-glue';
 import * as kms from 'aws-cdk-lib/aws-kms';
+import * as sqs from 'aws-cdk-lib/aws-sqs';
 import { Construct } from 'constructs';
 import { EmailCampaignConfig } from '../config';
-import { CAMPAIGNS_BY_TENANT_INDEX } from '../tenant-ownership';
 
 export interface DataLayerProps {
   config: EmailCampaignConfig;
+  existingSendingIdentitiesTableName?: string;
 }
 
 export class DataLayer extends Construct {
@@ -22,16 +23,19 @@ export class DataLayer extends Construct {
   public readonly sendingDomainsTable: dynamodb.Table;
   public readonly listsTable: dynamodb.Table;
   public readonly campaignsTable: dynamodb.Table;
-  public readonly sendingIdentitiesTable: dynamodb.Table;
   public readonly recipientsTable: dynamodb.Table;
   public readonly suppressionTable: dynamodb.Table;
   public readonly subscriptionLedgerTable: dynamodb.Table;
+  public readonly sendingIdentitiesTable: dynamodb.Table;
   public readonly warmupPlansTable: dynamodb.Table;
   public readonly seedMailboxesTable: dynamodb.Table;
   public readonly placementResultsTable: dynamodb.Table;
   public readonly unsubTokensRevokedTable: dynamodb.Table;
 
   public readonly glueDatabase: glue.CfnDatabase;
+
+  // SQS queues
+  public readonly contactEnhancementQueue: sqs.Queue;
 
   constructor(scope: Construct, id: string, props: DataLayerProps) {
     super(scope, id);
@@ -73,6 +77,23 @@ export class DataLayer extends Construct {
       ],
     });
 
+    this.contactEnhancementQueue = new sqs.Queue(this, 'ContactEnhancementQueue', {
+      queueName: `${config.tenantName}-contact-enhancements`,
+      visibilityTimeout: cdk.Duration.minutes(6),
+      retentionPeriod: cdk.Duration.days(14),
+      encryption: sqs.QueueEncryption.KMS,
+      encryptionMasterKey: this.encryptionKey,
+      deadLetterQueue: {
+        maxReceiveCount: 3,
+        queue: new sqs.Queue(this, 'ContactEnhancementDLQ', {
+          queueName: `${config.tenantName}-contact-enhancements-dlq`,
+          retentionPeriod: cdk.Duration.days(14),
+          encryption: sqs.QueueEncryption.KMS,
+          encryptionMasterKey: this.encryptionKey,
+        }),
+      },
+    });
+
     // DynamoDB tables — on-demand billing, KMS-encrypted
     const tableDefaults: Partial<dynamodb.TableProps> = {
       billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
@@ -110,20 +131,11 @@ export class DataLayer extends Construct {
       tableName: `${config.tenantName}-campaigns`,
       partitionKey: { name: 'campaign_id', type: dynamodb.AttributeType.STRING },
     });
-    // Additive. Items without tenant_id stay in the base table and are absent from this index.
     this.campaignsTable.addGlobalSecondaryIndex({
-      indexName: CAMPAIGNS_BY_TENANT_INDEX,
+      indexName: 'by-tenant',
       partitionKey: { name: 'tenant_id', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'campaign_id', type: dynamodb.AttributeType.STRING },
       projectionType: dynamodb.ProjectionType.ALL,
-    });
-
-    // Additive registry. Rows are created by onboarding, not by this stack.
-    this.sendingIdentitiesTable = new dynamodb.Table(this, 'SendingIdentities', {
-      ...tableDefaults,
-      tableName: `${config.tenantName}-sending-identities`,
-      partitionKey: { name: 'tenant_id', type: dynamodb.AttributeType.STRING },
-      sortKey: { name: 'identity_id', type: dynamodb.AttributeType.STRING },
     });
 
     this.recipientsTable = new dynamodb.Table(this, 'Recipients', {
@@ -159,6 +171,21 @@ export class DataLayer extends Construct {
       partitionKey: { name: 'email_hash', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'ts_event_id', type: dynamodb.AttributeType.STRING },
     });
+
+    if (props.existingSendingIdentitiesTableName) {
+      this.sendingIdentitiesTable = dynamodb.Table.fromTableName(
+        this,
+        'SendingIdentities',
+        props.existingSendingIdentitiesTableName,
+      ) as dynamodb.Table;
+    } else {
+      this.sendingIdentitiesTable = new dynamodb.Table(this, 'SendingIdentities', {
+        ...tableDefaults,
+        tableName: `${config.tenantName}-sending-identities`,
+        partitionKey: { name: 'tenant_id', type: dynamodb.AttributeType.STRING },
+        sortKey: { name: 'identity_id', type: dynamodb.AttributeType.STRING },
+      });
+    }
 
     this.warmupPlansTable = new dynamodb.Table(this, 'WarmupPlans', {
       ...tableDefaults,

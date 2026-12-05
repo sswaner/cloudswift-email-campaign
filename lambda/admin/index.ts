@@ -1,8 +1,9 @@
 import { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
-import { DynamoDBDocumentClient, GetCommand, QueryCommand, ScanCommand, PutCommand, UpdateCommand, BatchWriteCommand } from '@aws-sdk/lib-dynamodb';
+import { DynamoDBDocumentClient, GetCommand, QueryCommand, ScanCommand, PutCommand, UpdateCommand, BatchWriteCommand, BatchGetCommand } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2';
+import { SQSClient, SendMessageCommand, SendMessageBatchCommand, type SendMessageBatchRequestEntry } from '@aws-sdk/client-sqs';
 import { createHash } from 'crypto';
 import { ulid } from 'ulidx';
 import {
@@ -17,6 +18,7 @@ import { resolveSending, type SendingIdentity } from '../../lib/sending-identity
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sesClient = new SESv2Client({});
 const secretsClient = new SecretsManagerClient({});
+const sqsClient = new SQSClient({});
 
 interface Context {
   campaignsTable: string;
@@ -489,6 +491,66 @@ async function updateCampaignState(ctx: Context, tenantId: string, campaignId: s
   return jsonResponse(200, { campaign_id: campaignId, tenant_id: tenantId, updated: true });
 }
 
+function chunk<T>(items: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
+async function batchGetContacts(
+  ctx: Context,
+  contactIds: string[],
+): Promise<Record<string, unknown>[]> {
+  const contacts: Record<string, unknown>[] = [];
+  for (const ids of chunk(contactIds, 100)) {
+    let unprocessedKeys: Record<string, unknown>[] | undefined = ids.map((id) => ({ contact_id: id }));
+    for (let attempt = 0; attempt < 5 && unprocessedKeys && unprocessedKeys.length > 0; attempt++) {
+      if (attempt > 0) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(1000 * 2 ** attempt, 8000)));
+      }
+      const result = await docClient.send(
+        new BatchGetCommand({
+          RequestItems: { [ctx.contactsTable]: { Keys: unprocessedKeys } },
+        }),
+      );
+      const items = (result.Responses?.[ctx.contactsTable] || []) as Record<string, unknown>[];
+      contacts.push(...items);
+      const pending = result.UnprocessedKeys?.[ctx.contactsTable] as { Keys?: Record<string, unknown>[] } | undefined;
+      unprocessedKeys = pending?.Keys;
+    }
+    if (unprocessedKeys && unprocessedKeys.length > 0) {
+      throw new Error(`Failed to fetch ${unprocessedKeys.length} contacts`);
+    }
+  }
+  return contacts;
+}
+
+interface EnhancementResult {
+  contact_id: string;
+  email?: string;
+  enhancement_status: string;
+  enhancement_queued_at?: string;
+  enhancement_started_at?: string;
+  enhancement_completed_at?: string;
+  enhancement_results?: Record<string, unknown>;
+  enhancement_error?: string;
+}
+
+function toEnhancementResult(item: Record<string, unknown>): EnhancementResult {
+  return {
+    contact_id: (item.contact_id as string) || '',
+    email: (item.email as string) || undefined,
+    enhancement_status: (item.enhancement_status as string) || 'NOT_QUEUED',
+    enhancement_queued_at: (item.enhancement_queued_at as string) || undefined,
+    enhancement_started_at: (item.enhancement_started_at as string) || undefined,
+    enhancement_completed_at: (item.enhancement_completed_at as string) || undefined,
+    enhancement_results: item.enhancement_results as Record<string, unknown> | undefined,
+    enhancement_error: (item.enhancement_error as string) || undefined,
+  };
+}
+
 async function listRecipients(
   ctx: Context,
   tenantId: string,
@@ -499,7 +561,8 @@ async function listRecipients(
   if (!owned.ok) return owned.response;
   const safeQuery = query || {};
   const status = safeQuery.status;
-  const limit = parseInt(safeQuery.limit || '100', 10);
+  const requestedLimit = parseInt(safeQuery.limit || '100', 10);
+  const limit = Math.min(Math.max(requestedLimit, 1), 100);
   const params: any = {
     TableName: ctx.recipientsTable,
     IndexName: 'by-status',
@@ -517,6 +580,22 @@ async function listRecipients(
     const owner = storedTenantId(item.tenant_id);
     return !owner || owner === tenantId;
   });
+
+  // Merge enhancement status from contacts
+  const contactIds = [...new Set(recipients.map((r) => r.contact_id as string).filter(Boolean))];
+  if (contactIds.length > 0) {
+    const contacts = await batchGetContacts(ctx, contactIds);
+    const contactsById = new Map(contacts.map((c) => [c.contact_id as string, c]));
+    for (const recipient of recipients) {
+      const contact = contactsById.get(recipient.contact_id as string);
+      if (contact) {
+        recipient.enhancement_status = contact.enhancement_status;
+        recipient.enhancement_queued_at = contact.enhancement_queued_at;
+        recipient.enhancement_completed_at = contact.enhancement_completed_at;
+      }
+    }
+  }
+
   return jsonResponse(200, { recipients, count: recipients.length });
 }
 
@@ -561,6 +640,201 @@ async function getCampaignMetrics(ctx: Context, campaignId: string, tenantId: st
     }),
   );
   return counts;
+}
+
+async function queueContactEnhancement(ctx: Context, tenantId: string, contactId: string) {
+  const contactResult = await docClient.send(
+    new GetCommand({ TableName: ctx.contactsTable, Key: { contact_id: contactId } }),
+  );
+  if (!contactResult.Item) return jsonResponse(404, { error: 'Contact not found' });
+
+  const owner = storedTenantId(contactResult.Item.tenant_id);
+  if (owner && owner !== tenantId) {
+    return jsonResponse(404, { error: 'Contact not found' });
+  }
+
+  const status = (contactResult.Item.enhancement_status as string) || 'NOT_QUEUED';
+  if (status === 'QUEUED' || status === 'PROCESSING') {
+    return jsonResponse(200, toEnhancementResult(contactResult.Item));
+  }
+
+  const now = new Date().toISOString();
+  const queueUrl = process.env.CONTACT_ENHANCEMENT_QUEUE_URL;
+  if (!queueUrl) {
+    return jsonResponse(503, { error: 'Enhancement queue is not configured' });
+  }
+
+  // Send SQS first; only mark QUEUED after the message is accepted.
+  await sqsClient.send(
+      new SendMessageCommand({
+        QueueUrl: queueUrl,
+        MessageBody: JSON.stringify({
+          contact_id: contactId,
+          email: contactResult.Item.email,
+          email_hash: contactResult.Item.email_hash,
+          requested_at: now,
+        }),
+        MessageAttributes: {
+          contact_id: { DataType: 'String', StringValue: contactId },
+        },
+      }),
+    );
+
+  const updated: Record<string, unknown> = {
+    ...contactResult.Item,
+    enhancement_status: 'QUEUED',
+    enhancement_queued_at: now,
+    enhancement_error: undefined,
+  };
+
+  await docClient.send(
+    new PutCommand({
+      TableName: ctx.contactsTable,
+      Item: updated,
+    }),
+  );
+
+  return jsonResponse(200, toEnhancementResult(updated));
+}
+
+async function getContactEnhancement(ctx: Context, tenantId: string, contactId: string) {
+  const contactResult = await docClient.send(
+    new GetCommand({ TableName: ctx.contactsTable, Key: { contact_id: contactId } }),
+  );
+  if (!contactResult.Item) return jsonResponse(404, { error: 'Contact not found' });
+
+  const owner = storedTenantId(contactResult.Item.tenant_id);
+  if (owner && owner !== tenantId) {
+    return jsonResponse(404, { error: 'Contact not found' });
+  }
+
+  return jsonResponse(200, toEnhancementResult(contactResult.Item));
+}
+
+async function queueCampaignEnhancements(ctx: Context, tenantId: string, campaignId: string) {
+  const owned = await loadOwnedCampaign(ctx, campaignId, tenantId);
+  if (!owned.ok) return owned.response;
+
+  const queueUrl = process.env.CONTACT_ENHANCEMENT_QUEUE_URL;
+  if (!queueUrl) return jsonResponse(503, { error: 'Enhancement queue is not configured' });
+
+  let queued = 0;
+  let scanned = 0;
+  let lastKey: Record<string, unknown> | undefined;
+  const now = new Date().toISOString();
+
+  do {
+    const result = await docClient.send(
+      new QueryCommand({
+        TableName: ctx.recipientsTable,
+        KeyConditionExpression: 'campaign_id = :c',
+        ExpressionAttributeValues: { ':c': campaignId },
+        Limit: 1000,
+        ExclusiveStartKey: lastKey,
+      }),
+    );
+    const recipients = result.Items || [];
+    scanned += recipients.length;
+
+    const contactIds = [...new Set(recipients.map((r) => r.contact_id as string).filter(Boolean))];
+    if (contactIds.length > 0) {
+      const contacts = await batchGetContacts(ctx, contactIds);
+      const eligible = contacts.filter((contact) => {
+        const status = (contact.enhancement_status as string) || 'NOT_QUEUED';
+        return status !== 'QUEUED' && status !== 'PROCESSING' && status !== 'COMPLETED';
+      });
+
+      const entries: SendMessageBatchRequestEntry[] = eligible.map((contact, index) => ({
+        Id: String(index),
+        MessageBody: JSON.stringify({
+          contact_id: contact.contact_id,
+          email: contact.email,
+          email_hash: contact.email_hash,
+          campaign_id: campaignId,
+          requested_at: now,
+        }),
+        MessageAttributes: {
+          contact_id: { DataType: 'String', StringValue: contact.contact_id as string },
+        },
+      }));
+
+      // Send SQS messages first so a failure does not leave contacts stuck in QUEUED.
+      for (const batch of chunk(entries, 10)) {
+        let unprocessed: SendMessageBatchRequestEntry[] | undefined = batch;
+        for (let attempt = 0; attempt < 5 && unprocessed && unprocessed.length > 0; attempt++) {
+          if (attempt > 0) {
+            await new Promise((resolve) => setTimeout(resolve, Math.min(1000 * 2 ** attempt, 8000)));
+          }
+          const batchResult: { Failed?: Array<{ Id?: string }>; Successful?: unknown[] } = await sqsClient.send(
+            new SendMessageBatchCommand({ QueueUrl: queueUrl, Entries: unprocessed }),
+          );
+          const failedIds = new Set((batchResult.Failed || []).map((f: { Id?: string }) => f.Id));
+          unprocessed = batch.filter((entry) => failedIds.has(entry.Id));
+        }
+        if (unprocessed && unprocessed.length > 0) {
+          return jsonResponse(503, { error: `Failed to enqueue ${unprocessed.length} enhancement messages` });
+        }
+      }
+
+      const updates = eligible.map((contact) => ({
+        ...contact,
+        enhancement_status: 'QUEUED',
+        enhancement_queued_at: now,
+        enhancement_error: undefined,
+      }));
+      await writeBatch(ctx.contactsTable, updates);
+
+      queued += eligible.length;
+    }
+
+    lastKey = result.LastEvaluatedKey;
+  } while (lastKey && scanned < 100000);
+
+  return jsonResponse(200, { campaign_id: campaignId, queued, scanned });
+}
+
+async function getCampaignEnhancements(ctx: Context, tenantId: string, campaignId: string) {
+  const owned = await loadOwnedCampaign(ctx, campaignId, tenantId);
+  if (!owned.ok) return owned.response;
+
+  const counts: Record<string, number> = {
+    NOT_QUEUED: 0,
+    QUEUED: 0,
+    PROCESSING: 0,
+    COMPLETED: 0,
+    FAILED: 0,
+  };
+  const sample: EnhancementResult[] = [];
+  let scanned = 0;
+  let lastKey: Record<string, unknown> | undefined;
+
+  do {
+    const result = await docClient.send(
+      new QueryCommand({
+        TableName: ctx.recipientsTable,
+        KeyConditionExpression: 'campaign_id = :c',
+        ExpressionAttributeValues: { ':c': campaignId },
+        Limit: 1000,
+        ExclusiveStartKey: lastKey,
+      }),
+    );
+    const recipients = result.Items || [];
+    scanned += recipients.length;
+
+    const contactIds = [...new Set(recipients.map((r) => r.contact_id as string).filter(Boolean))];
+    if (contactIds.length > 0) {
+      const contacts = await batchGetContacts(ctx, contactIds);
+      for (const contact of contacts) {
+        const status = (contact.enhancement_status as string) || 'NOT_QUEUED';
+        counts[status] = (counts[status] || 0) + 1;
+        if (sample.length < 10) sample.push(toEnhancementResult(contact));
+      }
+    }
+
+    lastKey = result.LastEvaluatedKey;
+  } while (lastKey && scanned < 100000);
+
+  return jsonResponse(200, { campaign_id: campaignId, counts, sample, scanned });
 }
 
 const KNOWN_FIELDS = new Set(['email', 'first_name', 'last_name', 'company', 'title', 'phone', 'city', 'state']);
@@ -827,6 +1101,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (path.match(/^\/campaigns\/[^/]+\/recipients$/) && method === 'POST') return await addRecipients(ctx, tenantId, path.split('/')[2], body);
     if (path.match(/^\/campaigns\/[^/]+\/test-send$/) && method === 'POST') return await sendTestCampaign(ctx, tenantId, path.split('/')[2], body);
     if (path.match(/^\/campaigns\/[^/]+\/batches\/[^/]+$/) && method === 'GET') return await getBatchMetrics(ctx, tenantId, path.split('/')[2], path.split('/')[4]);
+    if (path.match(/^\/campaigns\/[^/]+\/enhancements$/) && method === 'POST') return await queueCampaignEnhancements(ctx, tenantId, path.split('/')[2]);
+    if (path.match(/^\/campaigns\/[^/]+\/enhancements$/) && method === 'GET') return await getCampaignEnhancements(ctx, tenantId, path.split('/')[2]);
+    if (path.match(/^\/contacts\/[^/]+\/enhancement$/) && method === 'POST') return await queueContactEnhancement(ctx, tenantId, path.split('/')[2]);
+    if (path.match(/^\/contacts\/[^/]+\/enhancement$/) && method === 'GET') return await getContactEnhancement(ctx, tenantId, path.split('/')[2]);
     if (path.match(/^\/contacts\/[^/]+$/) && method === 'GET') return await getContactJourney(ctx, path.split('/')[2]);
 
     return jsonResponse(404, { error: 'Not found' });
