@@ -659,9 +659,12 @@ async function queueContactEnhancement(ctx: Context, tenantId: string, contactId
 
   const now = new Date().toISOString();
   const queueUrl = process.env.CONTACT_ENHANCEMENT_QUEUE_URL;
-  if (queueUrl) {
-    // Send SQS first; only mark QUEUED after the message is accepted.
-    await sqsClient.send(
+  if (!queueUrl) {
+    return jsonResponse(503, { error: 'Enhancement queue is not configured' });
+  }
+
+  // Send SQS first; only mark QUEUED after the message is accepted.
+  await sqsClient.send(
       new SendMessageCommand({
         QueueUrl: queueUrl,
         MessageBody: JSON.stringify({
@@ -675,7 +678,6 @@ async function queueContactEnhancement(ctx: Context, tenantId: string, contactId
         },
       }),
     );
-  }
 
   const updated: Record<string, unknown> = {
     ...contactResult.Item,
@@ -741,14 +743,6 @@ async function queueCampaignEnhancements(ctx: Context, tenantId: string, campaig
         return status !== 'QUEUED' && status !== 'PROCESSING' && status !== 'COMPLETED';
       });
 
-      const updates = eligible.map((contact) => ({
-        ...contact,
-        enhancement_status: 'QUEUED',
-        enhancement_queued_at: now,
-        enhancement_error: undefined,
-      }));
-      await writeBatch(ctx.contactsTable, updates);
-
       const entries: SendMessageBatchRequestEntry[] = eligible.map((contact, index) => ({
         Id: String(index),
         MessageBody: JSON.stringify({
@@ -763,6 +757,7 @@ async function queueCampaignEnhancements(ctx: Context, tenantId: string, campaig
         },
       }));
 
+      // Send SQS messages first so a failure does not leave contacts stuck in QUEUED.
       for (const batch of chunk(entries, 10)) {
         let unprocessed: SendMessageBatchRequestEntry[] | undefined = batch;
         for (let attempt = 0; attempt < 5 && unprocessed && unprocessed.length > 0; attempt++) {
@@ -776,9 +771,17 @@ async function queueCampaignEnhancements(ctx: Context, tenantId: string, campaig
           unprocessed = batch.filter((entry) => failedIds.has(entry.Id));
         }
         if (unprocessed && unprocessed.length > 0) {
-          throw new Error(`Failed to enqueue ${unprocessed.length} enhancement messages`);
+          return jsonResponse(503, { error: `Failed to enqueue ${unprocessed.length} enhancement messages` });
         }
       }
+
+      const updates = eligible.map((contact) => ({
+        ...contact,
+        enhancement_status: 'QUEUED',
+        enhancement_queued_at: now,
+        enhancement_error: undefined,
+      }));
+      await writeBatch(ctx.contactsTable, updates);
 
       queued += eligible.length;
     }
