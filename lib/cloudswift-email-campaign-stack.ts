@@ -41,11 +41,11 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
     new ImportService(this, 'ImportService', {
       config,
       listBucket: dataLayer.listBucket,
+      campaignsTable: dataLayer.campaignsTable,
       contactsTable: dataLayer.contactsTable,
       recipientsTable: dataLayer.recipientsTable,
       suppressionTable: dataLayer.suppressionTable,
       listsTable: dataLayer.listsTable,
-      campaignsTable: dataLayer.campaignsTable,
       defaultCampaignId: 'michigan-bar-2026',
     });
 
@@ -79,8 +79,8 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
       listsTable: dataLayer.listsTable,
       suppressionTable: dataLayer.suppressionTable,
       subscriptionLedgerTable: dataLayer.subscriptionLedgerTable,
-      sendingIdentitiesTable: dataLayer.sendingIdentitiesTable,
       emailIdentity: sesFoundation.emailIdentity,
+      contactEnhancementQueue: dataLayer.contactEnhancementQueue,
     });
 
     // Remote MCP server for Claude Custom Connectors

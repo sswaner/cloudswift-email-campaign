@@ -5,6 +5,7 @@ import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager';
 import * as apigwv2 from 'aws-cdk-lib/aws-apigatewayv2';
 import * as apigwv2int from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import * as ses from 'aws-cdk-lib/aws-ses';
+import * as sqs from 'aws-cdk-lib/aws-sqs';
 
 import { Construct } from 'constructs';
 import { EmailCampaignConfig } from '../config';
@@ -17,8 +18,8 @@ export interface AdminServiceProps {
   listsTable: dynamodb.ITable;
   suppressionTable: dynamodb.ITable;
   subscriptionLedgerTable: dynamodb.ITable;
-  sendingIdentitiesTable: dynamodb.ITable;
   emailIdentity: ses.IEmailIdentity;
+  contactEnhancementQueue?: sqs.IQueue;
 }
 
 export class AdminService extends Construct {
@@ -28,7 +29,7 @@ export class AdminService extends Construct {
 
   constructor(scope: Construct, id: string, props: AdminServiceProps) {
     super(scope, id);
-    const { config, campaignsTable, recipientsTable, contactsTable, listsTable, suppressionTable, subscriptionLedgerTable, sendingIdentitiesTable } = props;
+    const { config, campaignsTable, recipientsTable, contactsTable, listsTable, suppressionTable, subscriptionLedgerTable } = props;
 
     this.apiKeySecret = new secretsmanager.Secret(this, 'AdminApiKey', {
       description: 'API key for Lexara admin API',
@@ -52,11 +53,11 @@ export class AdminService extends Construct {
         LISTS_TABLE: listsTable.tableName,
         SUPPRESSION_TABLE: suppressionTable.tableName,
         SUBSCRIPTION_LEDGER_TABLE: subscriptionLedgerTable.tableName,
-        SENDING_IDENTITIES_TABLE: sendingIdentitiesTable.tableName,
-        ...(config.neutralConfigurationSetName
-          ? { NEUTRAL_CONFIGURATION_SET: config.neutralConfigurationSetName }
-          : {}),
+        DEFAULT_FROM_ADDRESS: `"${config.fromDisplayName}" <${config.fromLocalPart}@${config.domain}>`,
+        DEFAULT_REPLY_TO: config.replyToAddress,
+        DEFAULT_CONFIG_SET: config.configurationSetName,
         ADMIN_API_KEY_SECRET_ARN: this.apiKeySecret.secretArn,
+        CONTACT_ENHANCEMENT_QUEUE_URL: props.contactEnhancementQueue?.queueUrl ?? '',
       },
       bundling: {
         minify: true,
@@ -68,12 +69,15 @@ export class AdminService extends Construct {
     campaignsTable.grantReadWriteData(this.function);
     recipientsTable.grantReadWriteData(this.function);
     contactsTable.grantReadWriteData(this.function);
-    listsTable.grantReadWriteData(this.function);
+    listsTable.grantReadData(this.function);
     suppressionTable.grantReadData(this.function);
     subscriptionLedgerTable.grantReadData(this.function);
-    sendingIdentitiesTable.grantReadData(this.function);
 
     this.apiKeySecret.grantRead(this.function);
+
+    if (props.contactEnhancementQueue) {
+      props.contactEnhancementQueue.grantSendMessages(this.function);
+    }
 
     this.function.addToRolePolicy(
       new cdk.aws_iam.PolicyStatement({
