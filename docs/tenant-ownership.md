@@ -21,7 +21,7 @@ Accepted ids match `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`. A missing or blank hea
 
 There is no separate operator path. MCP tools are not one. They send the same header from `CLOUDSWIFT_TENANT_ID` on that process, and they fail the tool call when that variable is unset. The hosted MCP task does not set it; set it to one tenant before relying on MCP again. Do not let an MCP client choose the tenant per call.
 
-Before uploading a list, `GET /campaigns/{id}` for that session. Upload only when that call returns the campaign. Import copies `tenant_id` from the campaign onto new recipients and the batch record. It does not know which session uploaded the file.
+Before uploading a list, `GET /campaigns/{id}` for that session. Upload only when that call returns the campaign. Put the object at `tenants/{tenant_id}/uploads/{campaign_id}/{filename}` in the shared list bucket. Import copies `tenant_id` from the path onto new recipients and the batch record, and skips the object when that tenant is not the campaign owner. `GET /sending-identities` returns the From addresses and domains the session tenant may use.
 
 ## API behavior
 
@@ -43,7 +43,67 @@ These routes return `404` with `{ "error": "Campaign not found" }` when the camp
 
 `GET /contacts/{id}` requires the header and is otherwise unchanged. Contacts stay a shared table. Contact journey is not campaign isolation.
 
-The dispatcher still sends every `RUNNING` campaign. It is not an admin caller.
+The dispatcher still sends every `RUNNING` campaign. It uses that campaign's `from_address` and `configuration_set_name`. It does not fall back to another tenant's identity. A campaign missing either field is not sent.
+
+`GET /sending-identities` returns `{ senders: [{ kind, value, configuration_set_name }] }` for the header tenant only.
+
+`POST /campaigns` requires `from_address`. The address must match a sender registered to the header tenant: an exact address, or any address at a registered domain (subdomains of that domain count). `configuration_set_name`, when sent, must be one of that tenant's registered sets or the neutral set from config. When it is omitted, the matched identity's set is stored. There is no fallback to another tenant's configuration set. The same check runs on `PATCH` when `from_address` or `configuration_set_name` is present, and on `POST /campaigns/{id}/test-send` before SES is called. A failure is `400` and SES is not called.
+
+## Configuration sets
+
+Each tenant needs its own SES configuration set (event destinations, reputation, suppression). This stack still defines one set for the original sending domain. That set is not the default for new campaigns.
+
+`EmailCampaignConfig.neutralConfigurationSetName` is optional. Leave it unset. When it is set, the admin function receives `NEUTRAL_CONFIGURATION_SET` and may use that name only if the matched identity does not name a set. Do not set it to a customer's configuration set.
+
+Infra required before a tenant can send, and not created by this change:
+
+1. Create an SES configuration set for the tenant and point its event destination at this stack's event topic, or accept that tenant's events will not enter the pipeline until that destination exists.
+2. Verify the tenant's domain (or address) in SES in this account. SES rejects `SendEmail` for an identity that is not verified.
+3. Register the identity and the configuration set name with `scripts/register-sending-identity.ts` (dry-run unless `--apply`).
+4. Grant the admin function `ses:SendEmail` on that identity ARN and on the configuration set ARN. The function role today allows `SendEmail` only for the stack's original identity. This change does not widen that policy.
+
+The dispatcher role already allows `ses:SendEmail` on `*`. It still sends only the From and configuration set stored on the campaign.
+
+## Sending identities
+
+New table `sending-identities`. Partition key `tenant_id`, sort key `identity_id` (`domain#example.com` or `address#amy@example.com`). Attributes: `kind` (`domain` or `address`), `value`, `configuration_set_name`. No other table key changes.
+
+```bash
+npx tsx scripts/register-sending-identity.ts --tenant-id <tenant-id> --domain example.com --configuration-set <name>
+npx tsx scripts/register-sending-identity.ts --tenant-id <tenant-id> --address amy@example.com --configuration-set <name> --apply
+```
+
+Set `SENDING_IDENTITIES_TABLE`. Dry-run is the default. Do not pass `--apply` until the domain is verified and Shawn approves. This change does not run the script.
+
+## List uploads
+
+The list bucket stays shared and KMS-encrypted. Objects must use the prefix `tenants/{tenant_id}/`. The import notification listens on `tenants/`. A key under `uploads/` with no tenant prefix is not imported. The batch id stored on the list row is the key with `tenants/{tenant_id}/` removed.
+
+The website task role is in another account. Do not apply the following grants from this repository. Add them when Shawn approves, with the real role, bucket, and key ARNs filled in. No account id belongs in this repo.
+
+Bucket policy on the list bucket, so the website role can write only under the tenant prefix:
+
+```json
+{
+  "Effect": "Allow",
+  "Principal": { "AWS": "<website-task-role-arn>" },
+  "Action": ["s3:PutObject", "s3:AbortMultipartUpload"],
+  "Resource": "arn:aws:s3:::<list-bucket>/tenants/*"
+}
+```
+
+Key policy on the list bucket's customer-managed key, because the bucket uses that key:
+
+```json
+{
+  "Effect": "Allow",
+  "Principal": { "AWS": "<website-task-role-arn>" },
+  "Action": ["kms:GenerateDataKey", "kms:Encrypt"],
+  "Resource": "<list-bucket-kms-key-arn>"
+}
+```
+
+The website chooses `{tenant_id}` from the signed-in session, the same value it sends as `X-Cloudswift-Tenant-Id`.
 
 ## Schema (additive only)
 

@@ -12,6 +12,7 @@ import {
   withTenantId,
   type TestSendRecord,
 } from '../../lib/tenant-ownership';
+import { resolveSending, type SendingIdentity } from '../../lib/sending-identity';
 
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sesClient = new SESv2Client({});
@@ -24,6 +25,7 @@ interface Context {
   listsTable: string;
   suppressionTable: string;
   subscriptionLedgerTable: string;
+  sendingIdentitiesTable: string;
 }
 
 function getContext(): Context {
@@ -34,6 +36,7 @@ function getContext(): Context {
     listsTable: requireEnv('LISTS_TABLE'),
     suppressionTable: requireEnv('SUPPRESSION_TABLE'),
     subscriptionLedgerTable: requireEnv('SUBSCRIPTION_LEDGER_TABLE'),
+    sendingIdentitiesTable: requireEnv('SENDING_IDENTITIES_TABLE'),
   };
 }
 
@@ -165,23 +168,87 @@ async function loadOwnedCampaign(
   return { ok: true, item: result.Item as Record<string, unknown> };
 }
 
+function neutralConfigurationSet(): string | undefined {
+  const value = process.env.NEUTRAL_CONFIGURATION_SET?.trim();
+  return value || undefined;
+}
+
+async function loadSendingIdentities(ctx: Context, tenantId: string): Promise<SendingIdentity[]> {
+  const identities: SendingIdentity[] = [];
+  let exclusiveStartKey: Record<string, unknown> | undefined;
+  do {
+    const result = await docClient.send(new QueryCommand({
+      TableName: ctx.sendingIdentitiesTable,
+      KeyConditionExpression: 'tenant_id = :t',
+      ExpressionAttributeValues: { ':t': tenantId },
+      ExclusiveStartKey: exclusiveStartKey,
+    }));
+    for (const item of result.Items || []) {
+      if (storedTenantId(item.tenant_id) !== tenantId) continue;
+      if (item.kind !== 'domain' && item.kind !== 'address') continue;
+      if (typeof item.value !== 'string' || !item.value.trim()) continue;
+      identities.push({
+        tenant_id: tenantId,
+        identity_id: typeof item.identity_id === 'string' ? item.identity_id : '',
+        kind: item.kind,
+        value: item.value.trim().toLowerCase(),
+        configuration_set_name: typeof item.configuration_set_name === 'string' ? item.configuration_set_name.trim() : undefined,
+      });
+    }
+    exclusiveStartKey = result.LastEvaluatedKey;
+  } while (exclusiveStartKey);
+  return identities;
+}
+
+async function listSendingIdentities(ctx: Context, tenantId: string) {
+  const identities = await loadSendingIdentities(ctx, tenantId);
+  return jsonResponse(200, {
+    senders: identities.map((identity) => ({
+      kind: identity.kind,
+      value: identity.value,
+      configuration_set_name: identity.configuration_set_name || null,
+    })),
+  });
+}
+
+async function resolveTenantSending(
+  ctx: Context,
+  tenantId: string,
+  fromAddress: string,
+  configurationSetName?: string,
+) {
+  const identities = await loadSendingIdentities(ctx, tenantId);
+  return resolveSending({
+    fromAddress,
+    configurationSetName,
+    identities,
+    neutralConfigurationSet: neutralConfigurationSet(),
+  });
+}
+
 async function createCampaign(ctx: Context, tenantId: string, body: Record<string, unknown>) {
   if (typeof body.tenant_id === 'string' && body.tenant_id.trim() !== tenantId) {
     return jsonResponse(400, { error: 'tenant_id does not match X-Cloudswift-Tenant-Id' });
   }
+  if (typeof body.from_address !== 'string' || !body.from_address.trim()) {
+    return jsonResponse(400, { error: 'from_address is required' });
+  }
+  const requestedSet = typeof body.configuration_set_name === 'string' ? body.configuration_set_name : undefined;
+  const resolved = await resolveTenantSending(ctx, tenantId, body.from_address, requestedSet);
+  if (!resolved.ok) return jsonResponse(400, { error: resolved.error });
   const campaignId = (body.campaign_id as string) || ulid();
   const now = new Date().toISOString();
-  const item = {
+  const item: Record<string, unknown> = {
     campaign_id: campaignId,
     tenant_id: tenantId,
     name: body.name || 'Untitled campaign',
     description: body.description || '',
-    from_address: body.from_address || process.env.DEFAULT_FROM_ADDRESS || 'Amy, Lexara <amy@lexara.vip>',
-    reply_to: body.reply_to || process.env.DEFAULT_REPLY_TO || 'amy@lexara.com',
-    configuration_set_name: body.configuration_set_name || process.env.DEFAULT_CONFIG_SET || 'lexara-bulk',
+    from_address: resolved.sending.fromAddress,
+    configuration_set_name: resolved.sending.configurationSetName,
     status: 'DRAFT',
     send_rate_per_minute: body.send_rate_per_minute || 60,
     paused: false,
+    ...(typeof body.reply_to === 'string' && body.reply_to.trim() ? { reply_to: body.reply_to.trim() } : {}),
     template: body.template || {
       subject: body.subject || 'A message from Lexara',
       text: body.content_text || body.text || 'Hello,\n\nThis is a message from Lexara.\n\nUnsubscribe: {{unsubscribe_url}}',
@@ -202,7 +269,13 @@ async function createCampaign(ctx: Context, tenantId: string, body: Record<strin
     }
     throw err;
   }
-  return jsonResponse(201, { campaign_id: campaignId, tenant_id: tenantId, status: 'created' });
+  return jsonResponse(201, {
+    campaign_id: campaignId,
+    tenant_id: tenantId,
+    from_address: resolved.sending.fromAddress,
+    configuration_set_name: resolved.sending.configurationSetName,
+    status: 'created',
+  });
 }
 
 async function getCampaign(ctx: Context, tenantId: string, campaignId: string) {
@@ -252,6 +325,13 @@ async function sendTestCampaign(ctx: Context, tenantId: string, campaignId: stri
   if (!to || !isValidEmail(to)) {
     return jsonResponse(400, { error: 'A valid test email address is required' });
   }
+  const resolved = await resolveTenantSending(
+    ctx,
+    tenantId,
+    typeof campaign.from_address === 'string' ? campaign.from_address : '',
+    typeof campaign.configuration_set_name === 'string' ? campaign.configuration_set_name : undefined,
+  );
+  if (!resolved.ok) return jsonResponse(400, { error: resolved.error });
 
   const template = (campaign.template || {}) as Record<string, string>;
   const vars: Record<string, string> = {
@@ -276,7 +356,7 @@ async function sendTestCampaign(ctx: Context, tenantId: string, campaignId: stri
   try {
     await sesClient.send(
       new SendEmailCommand({
-        FromEmailAddress: campaign.from_address as string,
+        FromEmailAddress: resolved.sending.fromAddress,
         ReplyToAddresses: campaign.reply_to ? [(campaign.reply_to as string)] : undefined,
         Destination: { ToAddresses: [to] },
         Content: {
@@ -288,7 +368,7 @@ async function sendTestCampaign(ctx: Context, tenantId: string, campaignId: stri
             },
           },
         },
-        ConfigurationSetName: (campaign.configuration_set_name as string) || process.env.DEFAULT_CONFIG_SET || 'lexara-bulk',
+        ConfigurationSetName: resolved.sending.configurationSetName,
       }),
     );
   } catch (err: any) {
@@ -357,9 +437,19 @@ async function updateCampaignState(ctx: Context, tenantId: string, campaignId: s
     names['#description'] = 'description';
     values[':description'] = body.description;
   }
-  if (typeof body.from_address === 'string') {
-    updates.push('from_address = :from_address');
-    values[':from_address'] = body.from_address;
+  if (typeof body.from_address === 'string' || typeof body.configuration_set_name === 'string') {
+    const fromAddress = typeof body.from_address === 'string'
+      ? body.from_address
+      : (typeof owned.item.from_address === 'string' ? owned.item.from_address : '');
+    const requestedSet = typeof body.configuration_set_name === 'string' ? body.configuration_set_name : undefined;
+    const resolved = await resolveTenantSending(ctx, tenantId, fromAddress, requestedSet);
+    if (!resolved.ok) return jsonResponse(400, { error: resolved.error });
+    if (typeof body.from_address === 'string') {
+      updates.push('from_address = :from_address');
+      values[':from_address'] = resolved.sending.fromAddress;
+    }
+    updates.push('configuration_set_name = :configuration_set_name');
+    values[':configuration_set_name'] = resolved.sending.configurationSetName;
   }
   if (typeof body.reply_to === 'string') {
     updates.push('reply_to = :reply_to');
@@ -728,6 +818,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   const query = event.queryStringParameters || {};
 
   try {
+    if (path === '/sending-identities' && method === 'GET') return await listSendingIdentities(ctx, tenantId);
     if (path === '/campaigns' && method === 'POST') return await createCampaign(ctx, tenantId, body);
     if (path === '/campaigns' && method === 'GET') return await listCampaigns(ctx, tenantId);
     if (path.match(/^\/campaigns\/[^/]+$/) && method === 'GET') return await getCampaign(ctx, tenantId, path.split('/')[2]);

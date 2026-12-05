@@ -22,6 +22,7 @@ export class DataLayer extends Construct {
   public readonly sendingDomainsTable: dynamodb.Table;
   public readonly listsTable: dynamodb.Table;
   public readonly campaignsTable: dynamodb.Table;
+  public readonly sendingIdentitiesTable: dynamodb.Table;
   public readonly recipientsTable: dynamodb.Table;
   public readonly suppressionTable: dynamodb.Table;
   public readonly subscriptionLedgerTable: dynamodb.Table;
@@ -115,6 +116,14 @@ export class DataLayer extends Construct {
       partitionKey: { name: 'tenant_id', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'campaign_id', type: dynamodb.AttributeType.STRING },
       projectionType: dynamodb.ProjectionType.ALL,
+    });
+
+    // Additive registry. Rows are created by onboarding, not by this stack.
+    this.sendingIdentitiesTable = new dynamodb.Table(this, 'SendingIdentities', {
+      ...tableDefaults,
+      tableName: `${config.tenantName}-sending-identities`,
+      partitionKey: { name: 'tenant_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'identity_id', type: dynamodb.AttributeType.STRING },
     });
 
     this.recipientsTable = new dynamodb.Table(this, 'Recipients', {

@@ -28,7 +28,9 @@ const store = {
   recipients: [] as Row[],
   lists: [] as Row[],
   contacts: [] as Row[],
+  senders: [] as Row[],
   poisonList: false,
+  poisonSenders: false,
   pageBreak: false,
 };
 
@@ -106,7 +108,24 @@ function resetStore() {
   store.contacts = [
     { contact_id: 'contact-1', email: 'a@example.com', email_hash: 'hash' },
   ];
+  store.senders = [
+    {
+      tenant_id: 'tenant-a',
+      identity_id: 'domain#example.com',
+      kind: 'domain',
+      value: 'example.com',
+      configuration_set_name: 'example-bulk',
+    },
+    {
+      tenant_id: 'tenant-b',
+      identity_id: 'domain#other.example',
+      kind: 'domain',
+      value: 'other.example',
+      configuration_set_name: 'other-bulk',
+    },
+  ];
   store.poisonList = false;
+  store.poisonSenders = false;
   store.pageBreak = false;
 }
 
@@ -127,6 +146,11 @@ function installFakes() {
     return {};
   });
   ddbMock.on(QueryCommand).callsFake((input) => {
+    if (input.TableName === 'sending-identities') {
+      const tenant = input.ExpressionAttributeValues?.[':t'];
+      const items = store.poisonSenders ? store.senders : store.senders.filter((row) => row.tenant_id === tenant);
+      return { Items: items };
+    }
     if (input.IndexName === 'by-tenant') {
       const tenant = input.ExpressionAttributeValues?.[':t'];
       const matches = store.campaigns.filter((row) => row.tenant_id === tenant);
@@ -198,6 +222,8 @@ function installFakes() {
     if (':paused' in values) current.paused = values[':paused'];
     if (':rate' in values) current.send_rate_per_minute = values[':rate'];
     if (':name' in values) current.name = values[':name'];
+    if (':from_address' in values) current.from_address = values[':from_address'];
+    if (':configuration_set_name' in values) current.configuration_set_name = values[':configuration_set_name'];
     if (Array.isArray(values[':send'])) {
       const existing = Array.isArray(current.test_sends) ? current.test_sends : [];
       current.test_sends = [...existing, ...values[':send']];
@@ -268,13 +294,16 @@ beforeAll(() => {
   process.env.ADMIN_API_KEY_SECRET_ARN = 'test-admin-secret';
   process.env.DEFAULT_FROM_ADDRESS = 'Amy <amy@example.com>';
   process.env.DEFAULT_REPLY_TO = 'reply@example.com';
-  process.env.DEFAULT_CONFIG_SET = 'example-bulk';
+  process.env.DEFAULT_CONFIG_SET = 'lexara-bulk';
+  process.env.SENDING_IDENTITIES_TABLE = 'sending-identities';
+  delete process.env.NEUTRAL_CONFIGURATION_SET;
   secretsMock.on(GetSecretValueCommand).resolves({ SecretString: API_KEY });
   installFakes();
 });
 
 beforeEach(() => {
   resetStore();
+  delete process.env.NEUTRAL_CONFIGURATION_SET;
   ddbMock.resetHistory();
   sesMock.resetHistory();
 });
@@ -291,6 +320,7 @@ describe('authentication and the tenant header', () => {
     ['POST', '/campaigns/camp-a/test-send', { email: 'person@example.com' }],
     ['GET', '/campaigns/camp-a/batches/batch-a'],
     ['GET', '/contacts/contact-1'],
+    ['GET', '/sending-identities'],
   ];
 
   test.each(routes)('%s %s without a tenant header is 400 and touches no data', async (...args: [string, string, unknown?]) => {
@@ -546,11 +576,18 @@ describe('the owning tenant can manage its own campaign', () => {
       method: 'POST',
       path: '/campaigns',
       tenantId: 'tenant-a',
-      body: { name: 'Gamma', campaign_id: 'camp-new' },
+      body: { name: 'Gamma', campaign_id: 'camp-new', from_address: 'Gamma <gamma@example.com>' },
     });
     expect(created.statusCode).toBe(201);
-    expect(created.body).toMatchObject({ campaign_id: 'camp-new', tenant_id: 'tenant-a', status: 'created' });
+    expect(created.body).toMatchObject({
+      campaign_id: 'camp-new',
+      tenant_id: 'tenant-a',
+      status: 'created',
+      configuration_set_name: 'example-bulk',
+    });
+    expect(created.raw).not.toContain('lexara-bulk');
     expect(campaign('camp-new').tenant_id).toBe('tenant-a');
+    expect(campaign('camp-new').configuration_set_name).toBe('example-bulk');
     const put = ddbMock.commandCalls(PutCommand).at(-1);
     expect(put?.args[0].input.ConditionExpression).toContain('attribute_not_exists(campaign_id)');
 
@@ -558,7 +595,7 @@ describe('the owning tenant can manage its own campaign', () => {
       method: 'POST',
       path: '/campaigns',
       tenantId: 'tenant-a',
-      body: { name: 'Stolen', campaign_id: 'camp-b' },
+      body: { name: 'Stolen', campaign_id: 'camp-b', from_address: 'Stolen <stolen@example.com>' },
     });
     expect(overwrite.statusCode).toBe(409);
     expect(overwrite.raw).not.toContain('Beta subject');
@@ -577,6 +614,8 @@ describe('the owning tenant can manage its own campaign', () => {
     expect(response.body).toMatchObject({ sent: true, tenant_id: 'tenant-a', to: 'person@example.com' });
     const send = sesMock.commandCalls(SendEmailCommand)[0].args[0].input;
     expect(send.FromEmailAddress).toBe('Amy <amy@example.com>');
+    expect(send.ConfigurationSetName).toBe('example-bulk');
+    expect(send.ConfigurationSetName).not.toBe('lexara-bulk');
     expect(send.Destination?.ToAddresses).toEqual(['person@example.com']);
     const recorded = (campaign('camp-a').test_sends as Row[])[0];
     expect(recorded.tenant_id).toBe('tenant-a');
@@ -630,4 +669,150 @@ test('contact journey requires the tenant header and is not a campaign listing',
   const response = await call({ method: 'GET', path: '/contacts/contact-1', tenantId: 'tenant-a' });
   expect(response.statusCode).toBe(200);
   expect(response.body?.contact).toMatchObject({ contact_id: 'contact-1' });
+});
+
+describe('sender identities and configuration sets', () => {
+  test('create rejects another tenant From and another tenant configuration set', async () => {
+    const foreignFrom = await call({
+      method: 'POST',
+      path: '/campaigns',
+      tenantId: 'tenant-a',
+      body: { name: 'Nope', from_address: 'Other <other@other.example>' },
+    });
+    expect(foreignFrom.statusCode).toBe(400);
+    expect(foreignFrom.body?.error).toBe('From address is not an allowed sender for this tenant');
+    expect(store.campaigns.some((row) => row.name === 'Nope')).toBe(false);
+    expect(sesMock.calls()).toHaveLength(0);
+
+    const foreignSet = await call({
+      method: 'POST',
+      path: '/campaigns',
+      tenantId: 'tenant-a',
+      body: { name: 'Nope', from_address: 'Amy <amy@example.com>', configuration_set_name: 'other-bulk' },
+    });
+    expect(foreignSet.statusCode).toBe(400);
+    expect(foreignSet.body?.error).toBe('Configuration set is not registered for this tenant');
+
+    const lexaraSet = await call({
+      method: 'POST',
+      path: '/campaigns',
+      tenantId: 'tenant-a',
+      body: { name: 'Nope', from_address: 'Amy <amy@example.com>', configuration_set_name: 'lexara-bulk' },
+    });
+    expect(lexaraSet.statusCode).toBe(400);
+    expect(store.campaigns.some((row) => row.configuration_set_name === 'lexara-bulk')).toBe(false);
+  });
+
+  test('create without a From does not invent another tenant identity', async () => {
+    const response = await call({
+      method: 'POST',
+      path: '/campaigns',
+      tenantId: 'tenant-a',
+      body: { name: 'Bare' },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.body?.error).toBe('from_address is required');
+    expect(response.raw).not.toContain('lexara-bulk');
+  });
+
+  test('an exact address is allowed and an unregistered address at that domain is not', async () => {
+    store.senders.push({
+      tenant_id: 'tenant-a',
+      identity_id: 'address#only@special.test',
+      kind: 'address',
+      value: 'only@special.test',
+      configuration_set_name: 'example-bulk',
+    });
+    const allowed = await call({
+      method: 'POST',
+      path: '/campaigns',
+      tenantId: 'tenant-a',
+      body: { name: 'Special', campaign_id: 'camp-special', from_address: 'Only <only@special.test>' },
+    });
+    expect(allowed.statusCode).toBe(201);
+    expect(campaign('camp-special').configuration_set_name).toBe('example-bulk');
+    const rejected = await call({
+      method: 'POST',
+      path: '/campaigns',
+      tenantId: 'tenant-a',
+      body: { name: 'Other special', from_address: 'nope@special.test' },
+    });
+    expect(rejected.statusCode).toBe(400);
+  });
+
+  test('update and test-send refuse a From or configuration set the tenant does not own', async () => {
+    const from = await call({
+      method: 'PATCH',
+      path: '/campaigns/camp-a',
+      tenantId: 'tenant-a',
+      body: { from_address: 'Other <other@other.example>' },
+    });
+    expect(from.statusCode).toBe(400);
+    expect(campaign('camp-a').from_address).toBe('Amy <amy@example.com>');
+
+    const set = await call({
+      method: 'PATCH',
+      path: '/campaigns/camp-a',
+      tenantId: 'tenant-a',
+      body: { configuration_set_name: 'other-bulk' },
+    });
+    expect(set.statusCode).toBe(400);
+    expect(campaign('camp-a').configuration_set_name).toBe('example-bulk');
+
+    campaign('camp-a').configuration_set_name = 'lexara-bulk';
+    const sent = await call({
+      method: 'POST',
+      path: '/campaigns/camp-a/test-send',
+      tenantId: 'tenant-a',
+      body: { email: 'person@example.com' },
+    });
+    expect(sent.statusCode).toBe(400);
+    expect(sent.body?.error).toBe('Configuration set is not registered for this tenant');
+    expect(sesMock.commandCalls(SendEmailCommand)).toHaveLength(0);
+  });
+
+  test('the neutral configuration set is used only when configured, and is not another tenant set', async () => {
+    store.senders = [{
+      tenant_id: 'tenant-a',
+      identity_id: 'domain#example.com',
+      kind: 'domain',
+      value: 'example.com',
+    }];
+    const missing = await call({
+      method: 'POST',
+      path: '/campaigns',
+      tenantId: 'tenant-a',
+      body: { name: 'No set', from_address: 'Amy <amy@example.com>' },
+    });
+    expect(missing.statusCode).toBe(400);
+    expect(missing.body?.error).toBe('No configuration set is registered for this From address');
+
+    process.env.NEUTRAL_CONFIGURATION_SET = 'shared-bulk';
+    const created = await call({
+      method: 'POST',
+      path: '/campaigns',
+      tenantId: 'tenant-a',
+      body: { name: 'Shared', campaign_id: 'camp-shared', from_address: 'Amy <amy@example.com>' },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(campaign('camp-shared').configuration_set_name).toBe('shared-bulk');
+
+    const foreign = await call({
+      method: 'POST',
+      path: '/campaigns',
+      tenantId: 'tenant-a',
+      body: { name: 'Foreign', from_address: 'Amy <amy@example.com>', configuration_set_name: 'other-bulk' },
+    });
+    expect(foreign.statusCode).toBe(400);
+  });
+
+  test('list senders returns only the caller tenant', async () => {
+    store.poisonSenders = true;
+    const response = await call({ method: 'GET', path: '/sending-identities', tenantId: 'tenant-a' });
+    expect(response.statusCode).toBe(200);
+    const senders = response.body?.senders as Row[];
+    expect(senders.map((row) => row.value)).toEqual(['example.com']);
+    expect(response.raw).not.toContain('other.example');
+    expect(response.raw).not.toContain('other-bulk');
+  });
 });

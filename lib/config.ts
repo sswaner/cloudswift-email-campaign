@@ -11,8 +11,14 @@ export interface EmailCampaignConfig {
   postalAddress: string;
   /** Organization name for footer */
   organizationName: string;
-  /** SES configuration set name */
+  /** SES configuration set name for this stack's own sending identity */
   configurationSetName: string;
+  /**
+   * Optional shared configuration set for tenants whose registered identity
+   * does not name one. Leave unset so a tenant never inherits another
+   * customer's configuration set.
+   */
+  neutralConfigurationSetName?: string;
   /** Tenant / namespace tag (SES tenant if available, otherwise used as tag) */
   tenantName: string;
   /** Subdomain used for custom MAIL FROM */

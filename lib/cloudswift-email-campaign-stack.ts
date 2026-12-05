@@ -79,6 +79,7 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
       listsTable: dataLayer.listsTable,
       suppressionTable: dataLayer.suppressionTable,
       subscriptionLedgerTable: dataLayer.subscriptionLedgerTable,
+      sendingIdentitiesTable: dataLayer.sendingIdentitiesTable,
       emailIdentity: sesFoundation.emailIdentity,
     });
 

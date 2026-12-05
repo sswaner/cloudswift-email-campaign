@@ -60,7 +60,7 @@ npx cdk deploy
 
 ## Multi-tenant admin API
 
-Campaigns, recipients, batches, and test sends belong to a Cloudswift tenant. The Reach proxy sends `X-Cloudswift-Tenant-Id` from the signed-in session on every admin request, along with the shared admin key. The schema change is additive and is not applied by this repository's checks. See [docs/tenant-ownership.md](docs/tenant-ownership.md).
+Campaigns, recipients, batches, and test sends belong to a Cloudswift tenant. The Reach proxy sends `X-Cloudswift-Tenant-Id` from the signed-in session on every admin request, along with the shared admin key. From addresses and configuration sets come from that tenant's registered senders. List files go under `tenants/{tenant_id}/` in the shared bucket. The schema change is additive and is not applied by this repository's checks. See [docs/tenant-ownership.md](docs/tenant-ownership.md).
 
 ## Status
 

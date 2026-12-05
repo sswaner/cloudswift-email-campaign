@@ -6,6 +6,7 @@ import { createHash } from 'crypto';
 import { parse } from 'csv-parse/sync';
 import { ulid } from 'ulidx';
 import { storedTenantId, withTenantId } from '../../lib/tenant-ownership';
+import { listObjectForCampaign } from '../../lib/sending-identity';
 
 const s3Client = new S3Client({});
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -176,14 +177,20 @@ export const handler: S3Handler = async (event: S3Event) => {
   for (const record of event.Records) {
     const bucket = record.s3.bucket.name;
     const key = decodeURIComponent(record.s3.object.key.replace(/\+/g, ' '));
-    const listId = key.split('/')[0] || 'default';
 
     console.log(`Importing s3://${bucket}/${key}`);
 
     const head = await s3Client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
     const campaignId = head.Metadata?.['campaign-id'] || head.Metadata?.['campaign_id'];
     const ctx = getContext(campaignId);
-    const tenantId = await campaignTenantId(ctx, ctx.defaultCampaignId);
+    const campaignOwner = await campaignTenantId(ctx, ctx.defaultCampaignId);
+    const located = listObjectForCampaign(key, campaignOwner);
+    if (!located.ok) {
+      console.log(`Skipping ${key}: ${located.reason}`);
+      continue;
+    }
+    const tenantId = located.tenantId;
+    const listId = located.listId;
     console.log(`Campaign: ${ctx.defaultCampaignId}`);
 
     const obj = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));

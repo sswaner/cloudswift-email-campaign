@@ -3,6 +3,7 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { SESv2Client, SendEmailCommand, SendEmailCommandInput } from '@aws-sdk/client-sesv2';
 import { createSecureToken, generateMailtoToken } from '../../lib/tokens';
 import { loadTokenKeys } from '../lib/keys';
+import { sendingEnvelope } from '../../lib/sending-identity';
 
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sesClient = new SESv2Client({});
@@ -37,6 +38,9 @@ interface CampaignState {
   paused: boolean;
   send_rate_per_minute: number;
   template: CampaignTemplate;
+  fromAddress?: string;
+  configurationSetName?: string;
+  replyTo?: string;
 }
 
 function getContext(): Context {
@@ -97,10 +101,14 @@ async function fetchRunningCampaigns(ctx: Context): Promise<{ campaign_id: strin
   const result = await docClient.send(new ScanCommand({ TableName: ctx.campaignsTable }));
   const campaigns: { campaign_id: string; state: CampaignState }[] = [];
   for (const item of result.Items || []) {
+    const envelope = sendingEnvelope(item);
     const state: CampaignState = {
       status: (item.status as string) || 'DRAFT',
       paused: (item.paused as boolean) ?? false,
       send_rate_per_minute: (item.send_rate_per_minute as number) || 60,
+      fromAddress: envelope.fromAddress,
+      configurationSetName: envelope.configurationSetName,
+      replyTo: envelope.replyTo,
       template: (item.template as CampaignTemplate) || {
         subject: 'A quick question from Lexara',
         text: `Hi there,\n\nThis is a message from Lexara.\n\nUnsubscribe: {{unsubscribe_url}}\n`,
@@ -137,10 +145,14 @@ async function fetchCampaign(ctx: Context, campaignId: string): Promise<Campaign
     text: `Hi there,\n\nThis is a message from Lexara.\n\nUnsubscribe: {{unsubscribe_url}}\n`,
     html: `<p>Hi there,</p><p>This is a message from Lexara.</p><p><a href="{{unsubscribe_url}}">Unsubscribe</a></p>`,
   };
+  const envelope = sendingEnvelope(item);
   return {
     status: (item?.status as string) || 'DRAFT',
     paused: (item?.paused as boolean) ?? false,
     send_rate_per_minute: (item?.send_rate_per_minute as number) || 60,
+    fromAddress: envelope.fromAddress,
+    configurationSetName: envelope.configurationSetName,
+    replyTo: envelope.replyTo,
     template,
   };
 }
@@ -198,6 +210,9 @@ async function sendOne(ctx: Context, recipient: Record<string, unknown>, keys: R
     fetchContact(ctx, contactId),
     fetchCampaign(ctx, campaignId),
   ]);
+  if (!campaign.fromAddress || !campaign.configurationSetName) {
+    return { error: 'Campaign has no tenant sending identity' };
+  }
   const template = campaign.template;
 
   const mailtoToken = generateMailtoToken();
@@ -224,10 +239,10 @@ async function sendOne(ctx: Context, recipient: Record<string, unknown>, keys: R
   const { subject, text, html } = buildEmailBody(campaign.template, contact, recipient, secureToken, mailtoToken);
 
   const input: SendEmailCommandInput = {
-    FromEmailAddress: campaign.template.from_address || ctx.fromAddress,
-    ReplyToAddresses: campaign.template.reply_to ? [campaign.template.reply_to] : [ctx.replyToAddress],
+    FromEmailAddress: campaign.fromAddress,
+    ReplyToAddresses: campaign.replyTo ? [campaign.replyTo] : undefined,
     Destination: { ToAddresses: [email] },
-    ConfigurationSetName: campaign.template.configuration_set_name || ctx.configurationSetName,
+    ConfigurationSetName: campaign.configurationSetName,
     Content: {
       Simple: {
         Subject: { Data: subject },

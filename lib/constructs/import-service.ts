@@ -55,7 +55,7 @@ export class ImportService extends Construct {
     listBucket.addEventNotification(
       s3.EventType.OBJECT_CREATED,
       new s3n.LambdaDestination(this.function),
-      { prefix: 'uploads/' },
+      { prefix: 'tenants/' },
     );
   }
 }

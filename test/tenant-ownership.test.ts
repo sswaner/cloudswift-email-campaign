@@ -35,6 +35,13 @@ test('campaign table gains a tenant index without changing keys', () => {
     KeySchema: [{ AttributeName: 'list_id', KeyType: 'HASH' }],
   });
 
+  template.hasResourceProperties('AWS::DynamoDB::Table', {
+    KeySchema: [
+      { AttributeName: 'tenant_id', KeyType: 'HASH' },
+      { AttributeName: 'identity_id', KeyType: 'RANGE' },
+    ],
+  });
+
   const tables = template.findResources('AWS::DynamoDB::Table');
   const campaigns = Object.values(tables).find((resource) =>
     (resource as { Properties: { KeySchema: { AttributeName: string }[] } }).Properties.KeySchema.some(
