@@ -27,6 +27,7 @@ export class DataLayer extends Construct {
   public readonly suppressionTable: dynamodb.Table;
   public readonly subscriptionLedgerTable: dynamodb.Table;
   public readonly sendingIdentitiesTable: dynamodb.Table;
+  public readonly usageTable: dynamodb.Table;
   public readonly warmupPlansTable: dynamodb.Table;
   public readonly seedMailboxesTable: dynamodb.Table;
   public readonly placementResultsTable: dynamodb.Table;
@@ -186,6 +187,13 @@ export class DataLayer extends Construct {
         sortKey: { name: 'identity_id', type: dynamodb.AttributeType.STRING },
       });
     }
+
+    this.usageTable = new dynamodb.Table(this, 'Usage', {
+      ...tableDefaults,
+      tableName: `${config.tenantName}-usage`,
+      partitionKey: { name: 'tenant_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'period_campaign', type: dynamodb.AttributeType.STRING },
+    });
 
     this.warmupPlansTable = new dynamodb.Table(this, 'WarmupPlans', {
       ...tableDefaults,

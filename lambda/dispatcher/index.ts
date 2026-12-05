@@ -16,6 +16,7 @@ interface Context {
   unsubTokensTable: string;
   contactsTable: string;
   campaignsTable: string;
+  usageTable: string;
   domainId: string;
   maxPerInvocation: number;
   sendWindowTimezone: string;
@@ -41,6 +42,7 @@ interface CampaignState {
   fromAddress?: string;
   configurationSetName?: string;
   replyTo?: string;
+  tenantId?: string;
 }
 
 function getContext(): Context {
@@ -52,6 +54,7 @@ function getContext(): Context {
     unsubTokensTable: requireEnv('UNSUB_TOKENS_TABLE'),
     contactsTable: requireEnv('CONTACTS_TABLE'),
     campaignsTable: requireEnv('CAMPAIGNS_TABLE'),
+    usageTable: requireEnv('USAGE_TABLE'),
     domainId: requireEnv('DOMAIN_ID'),
     maxPerInvocation: parseInt(process.env.MAX_PER_INVOCATION || '1', 10),
     sendWindowTimezone: process.env.SEND_WINDOW_TIMEZONE || 'America/Detroit',
@@ -109,6 +112,7 @@ async function fetchRunningCampaigns(ctx: Context): Promise<{ campaign_id: strin
       fromAddress: envelope.fromAddress,
       configurationSetName: envelope.configurationSetName,
       replyTo: envelope.replyTo,
+      tenantId: (item.tenant_id as string) || '',
       template: (item.template as CampaignTemplate) || {
         subject: 'A quick question from Lexara',
         text: `Hi there,\n\nThis is a message from Lexara.\n\nUnsubscribe: {{unsubscribe_url}}\n`,
@@ -285,6 +289,30 @@ async function markSent(ctx: Context, recipient: Record<string, unknown>, messag
   );
 }
 
+async function recordUsage(
+  ctx: Context,
+  tenantId: string,
+  campaignId: string,
+  count: number,
+): Promise<void> {
+  if (!tenantId || count <= 0) return;
+  const now = new Date();
+  const period = now.toISOString().slice(0, 7); // YYYY-MM
+  const periodCampaign = `${period}#${campaignId}`;
+  await docClient.send(
+    new UpdateCommand({
+      TableName: ctx.usageTable,
+      Key: { tenant_id: tenantId, period_campaign: periodCampaign },
+      UpdateExpression: 'SET sent_count = if_not_exists(sent_count, :zero) + :count, updated_at = :now',
+      ExpressionAttributeValues: {
+        ':count': count,
+        ':zero': 0,
+        ':now': now.toISOString(),
+      },
+    }),
+  );
+}
+
 export async function handler(): Promise<{ sent: number; failed: number; skipped: number }> {
   const ctx = getContext();
   if (!isInSendWindow(ctx)) {
@@ -312,11 +340,24 @@ export async function handler(): Promise<{ sent: number; failed: number; skipped
       continue;
     }
 
+    let campaignSent = 0;
     for (const recipient of recipients) {
       const result = await sendOne(ctx, recipient, keys);
       await markSent(ctx, recipient, result.messageId, result.error);
-      if (result.messageId) totalSent++;
-      else totalFailed++;
+      if (result.messageId) {
+        totalSent++;
+        campaignSent++;
+      } else {
+        totalFailed++;
+      }
+    }
+
+    if (campaignSent > 0 && state.tenantId) {
+      try {
+        await recordUsage(ctx, state.tenantId, campaign_id, campaignSent);
+      } catch (usageErr) {
+        console.error(`Failed to record usage for ${campaign_id}:`, usageErr);
+      }
     }
   }
 
