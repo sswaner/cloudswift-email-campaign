@@ -1,4 +1,4 @@
-import { SQSEvent, SQSHandler } from 'aws-lambda';
+import { SQSEvent, SQSBatchHandler, SQSBatchResponse } from 'aws-lambda';
 import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 
@@ -61,13 +61,12 @@ async function enhanceContact(ctx: Context, job: EnhancementJob): Promise<void> 
       TableName: ctx.contactsTable,
       Key: { contact_id: job.contact_id },
       UpdateExpression:
-        'SET enhancement_status = :completed, enhancement_started_at = if_not_exists(enhancement_started_at, :started), enhancement_completed_at = :completed_at, enhancement_results = :results, enhancement_error = :clear',
+        'SET enhancement_status = :completed, enhancement_started_at = if_not_exists(enhancement_started_at, :started), enhancement_completed_at = :completed_at, enhancement_results = :results REMOVE enhancement_error',
       ExpressionAttributeValues: {
         ':completed': 'COMPLETED',
         ':started': now,
         ':completed_at': now,
         ':results': result,
-        ':clear': undefined,
       },
     }),
   );
@@ -94,8 +93,9 @@ async function markFailed(ctx: Context, contactId: string, error: string): Promi
   }
 }
 
-export const handler: SQSHandler = async (event: SQSEvent) => {
+export const handler: SQSBatchHandler = async (event: SQSEvent): Promise<SQSBatchResponse> => {
   const ctx = getContext();
+  const batchItemFailures: { itemIdentifier: string }[] = [];
   for (const record of event.Records) {
     try {
       const job = parseJob(record.body);
@@ -110,8 +110,8 @@ export const handler: SQSHandler = async (event: SQSEvent) => {
       } catch (parseErr) {
         console.error('Could not parse failed job:', parseErr);
       }
-      // Re-throw so the message is retried and eventually lands in the DLQ.
-      throw err;
+      batchItemFailures.push({ itemIdentifier: record.messageId });
     }
   }
+  return { batchItemFailures };
 };

@@ -1,7 +1,7 @@
 import { mockClient } from 'aws-sdk-client-mock';
 import { DynamoDBDocumentClient, GetCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import { handler } from '../lambda/enhancement-worker';
-import { SQSEvent } from 'aws-lambda';
+import { SQSEvent, SQSBatchResponse } from 'aws-lambda';
 
 const ddbMock = mockClient(DynamoDBDocumentClient);
 
@@ -46,8 +46,49 @@ it('marks a contact as completed with enrichment results', async () => {
   expect(input.ExpressionAttributeValues[':completed']).toBe('COMPLETED');
 });
 
-it('throws when contact is missing so the message can retry', async () => {
+it('returns no failures when contact is missing but marks it failed', async () => {
   ddbMock.on(GetCommand).resolves({ Item: undefined });
 
-  await expect(handler(sqsEvent({ contact_id: 'missing' }))).rejects.toThrow('not found');
+  const result = await handler(sqsEvent({ contact_id: 'missing' }));
+  expect(result.batchItemFailures).toHaveLength(1);
+  expect(result.batchItemFailures[0].itemIdentifier).toBe('msg-1');
+});
+
+it('returns only failed records in a mixed batch', async () => {
+  ddbMock
+    .on(GetCommand, { TableName: 'contacts', Key: { contact_id: 'good' } })
+    .resolves({ Item: { contact_id: 'good', email: 'good@example.com' } })
+    .on(GetCommand, { TableName: 'contacts', Key: { contact_id: 'bad' } })
+    .resolves({ Item: undefined });
+
+  const event: SQSEvent = {
+    Records: [
+      {
+        messageId: 'msg-good',
+        receiptHandle: 'r1',
+        body: JSON.stringify({ contact_id: 'good' }),
+        attributes: {} as any,
+        messageAttributes: {},
+        md5OfBody: 'md5',
+        eventSource: 'aws:sqs',
+        eventSourceARN: 'arn:aws:sqs:us-east-1:123456789012:queue',
+        awsRegion: 'us-east-1',
+      },
+      {
+        messageId: 'msg-bad',
+        receiptHandle: 'r2',
+        body: JSON.stringify({ contact_id: 'bad' }),
+        attributes: {} as any,
+        messageAttributes: {},
+        md5OfBody: 'md5',
+        eventSource: 'aws:sqs',
+        eventSourceARN: 'arn:aws:sqs:us-east-1:123456789012:queue',
+        awsRegion: 'us-east-1',
+      },
+    ],
+  };
+
+  const result = await handler(event);
+  expect(result.batchItemFailures).toHaveLength(1);
+  expect(result.batchItemFailures[0].itemIdentifier).toBe('msg-bad');
 });
