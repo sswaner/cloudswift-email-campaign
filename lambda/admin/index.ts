@@ -658,22 +658,9 @@ async function queueContactEnhancement(ctx: Context, tenantId: string, contactId
   }
 
   const now = new Date().toISOString();
-  const updated: Record<string, unknown> = {
-    ...contactResult.Item,
-    enhancement_status: 'QUEUED',
-    enhancement_queued_at: now,
-    enhancement_error: undefined,
-  };
-
-  await docClient.send(
-    new PutCommand({
-      TableName: ctx.contactsTable,
-      Item: updated,
-    }),
-  );
-
   const queueUrl = process.env.CONTACT_ENHANCEMENT_QUEUE_URL;
   if (queueUrl) {
+    // Send SQS first; only mark QUEUED after the message is accepted.
     await sqsClient.send(
       new SendMessageCommand({
         QueueUrl: queueUrl,
@@ -689,6 +676,20 @@ async function queueContactEnhancement(ctx: Context, tenantId: string, contactId
       }),
     );
   }
+
+  const updated: Record<string, unknown> = {
+    ...contactResult.Item,
+    enhancement_status: 'QUEUED',
+    enhancement_queued_at: now,
+    enhancement_error: undefined,
+  };
+
+  await docClient.send(
+    new PutCommand({
+      TableName: ctx.contactsTable,
+      Item: updated,
+    }),
+  );
 
   return jsonResponse(200, toEnhancementResult(updated));
 }
