@@ -44,6 +44,8 @@ export interface EmailCampaignConfig {
   enableCustomDomain: boolean;
   /** Optional domain for the remote MCP server (e.g. mcp.cloudswift.com) */
   mcpDomain?: string;
+  /** Email address for CloudWatch alarm notifications */
+  alertEmail?: string;
 }
 
 export const lexaraConfig: EmailCampaignConfig = {
@@ -59,6 +61,7 @@ export const lexaraConfig: EmailCampaignConfig = {
   unsubSubdomain: 'unsub',
   trackingSubdomain: 't',
   optoutSubdomain: 'optout',
+  alertEmail: 'amy@lexara.com',
   sendWindow: {
     timezone: 'America/Detroit',
     startLocal: '08:00',
