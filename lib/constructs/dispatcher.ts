@@ -13,6 +13,7 @@ export interface DispatcherProps {
   unsubTokensTable: dynamodb.Table;
   contactsTable: dynamodb.Table;
   campaignsTable: dynamodb.Table;
+  usageTable: dynamodb.Table;
   tokenKeysSecretArn: string;
   domainId: string;
 }
@@ -23,7 +24,7 @@ export class Dispatcher extends Construct {
 
   constructor(scope: Construct, id: string, props: DispatcherProps) {
     super(scope, id);
-    const { config, recipientsTable, unsubTokensTable, contactsTable, campaignsTable, tokenKeysSecretArn, domainId } = props;
+    const { config, recipientsTable, unsubTokensTable, contactsTable, campaignsTable, usageTable, tokenKeysSecretArn, domainId } = props;
 
     this.function = new lambda.NodejsFunction(this, 'DispatcherFunction', {
       entry: 'lambda/dispatcher/index.ts',
@@ -39,6 +40,7 @@ export class Dispatcher extends Construct {
         UNSUB_TOKENS_TABLE: unsubTokensTable.tableName,
         CONTACTS_TABLE: contactsTable.tableName,
         CAMPAIGNS_TABLE: campaignsTable.tableName,
+        USAGE_TABLE: usageTable.tableName,
         TOKEN_KEYS_SECRET_ARN: tokenKeysSecretArn,
         DOMAIN_ID: domainId,
         MAX_PER_INVOCATION: '500',
@@ -61,6 +63,7 @@ export class Dispatcher extends Construct {
     unsubTokensTable.grantWriteData(this.function);
     contactsTable.grantReadData(this.function);
     campaignsTable.grantReadData(this.function);
+    usageTable.grantReadWriteData(this.function);
 
     // Secrets Manager read for token signing keys
     this.function.addToRolePolicy(

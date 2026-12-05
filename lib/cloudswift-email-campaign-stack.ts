@@ -59,6 +59,7 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
       unsubTokensTable: unsubscribeService.unsubTokensTable,
       contactsTable: dataLayer.contactsTable,
       campaignsTable: dataLayer.campaignsTable,
+      usageTable: dataLayer.usageTable,
       tokenKeysSecretArn: unsubscribeService.tokenKeysSecret.secretArn,
       domainId: 'michigan-bar-2026', // TODO: make dynamic per campaign
     });
