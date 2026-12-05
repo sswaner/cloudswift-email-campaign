@@ -9,6 +9,7 @@ import { EmailCampaignConfig } from '../config';
 
 export interface DataLayerProps {
   config: EmailCampaignConfig;
+  existingSendingIdentitiesTableName?: string;
 }
 
 export class DataLayer extends Construct {
@@ -25,6 +26,7 @@ export class DataLayer extends Construct {
   public readonly recipientsTable: dynamodb.Table;
   public readonly suppressionTable: dynamodb.Table;
   public readonly subscriptionLedgerTable: dynamodb.Table;
+  public readonly sendingIdentitiesTable: dynamodb.Table;
   public readonly warmupPlansTable: dynamodb.Table;
   public readonly seedMailboxesTable: dynamodb.Table;
   public readonly placementResultsTable: dynamodb.Table;
@@ -129,6 +131,12 @@ export class DataLayer extends Construct {
       tableName: `${config.tenantName}-campaigns`,
       partitionKey: { name: 'campaign_id', type: dynamodb.AttributeType.STRING },
     });
+    this.campaignsTable.addGlobalSecondaryIndex({
+      indexName: 'by-tenant',
+      partitionKey: { name: 'tenant_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'campaign_id', type: dynamodb.AttributeType.STRING },
+      projectionType: dynamodb.ProjectionType.ALL,
+    });
 
     this.recipientsTable = new dynamodb.Table(this, 'Recipients', {
       ...tableDefaults,
@@ -163,6 +171,21 @@ export class DataLayer extends Construct {
       partitionKey: { name: 'email_hash', type: dynamodb.AttributeType.STRING },
       sortKey: { name: 'ts_event_id', type: dynamodb.AttributeType.STRING },
     });
+
+    if (props.existingSendingIdentitiesTableName) {
+      this.sendingIdentitiesTable = dynamodb.Table.fromTableName(
+        this,
+        'SendingIdentities',
+        props.existingSendingIdentitiesTableName,
+      ) as dynamodb.Table;
+    } else {
+      this.sendingIdentitiesTable = new dynamodb.Table(this, 'SendingIdentities', {
+        ...tableDefaults,
+        tableName: `${config.tenantName}-sending-identities`,
+        partitionKey: { name: 'tenant_id', type: dynamodb.AttributeType.STRING },
+        sortKey: { name: 'identity_id', type: dynamodb.AttributeType.STRING },
+      });
+    }
 
     this.warmupPlansTable = new dynamodb.Table(this, 'WarmupPlans', {
       ...tableDefaults,

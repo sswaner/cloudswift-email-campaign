@@ -18,6 +18,7 @@ export interface AdminServiceProps {
   listsTable: dynamodb.ITable;
   suppressionTable: dynamodb.ITable;
   subscriptionLedgerTable: dynamodb.ITable;
+  sendingIdentitiesTable: dynamodb.ITable;
   emailIdentity: ses.IEmailIdentity;
   contactEnhancementQueue?: sqs.IQueue;
 }
@@ -29,7 +30,7 @@ export class AdminService extends Construct {
 
   constructor(scope: Construct, id: string, props: AdminServiceProps) {
     super(scope, id);
-    const { config, campaignsTable, recipientsTable, contactsTable, listsTable, suppressionTable, subscriptionLedgerTable } = props;
+    const { config, campaignsTable, recipientsTable, contactsTable, listsTable, suppressionTable, subscriptionLedgerTable, sendingIdentitiesTable } = props;
 
     this.apiKeySecret = new secretsmanager.Secret(this, 'AdminApiKey', {
       description: 'API key for Lexara admin API',
@@ -53,6 +54,7 @@ export class AdminService extends Construct {
         LISTS_TABLE: listsTable.tableName,
         SUPPRESSION_TABLE: suppressionTable.tableName,
         SUBSCRIPTION_LEDGER_TABLE: subscriptionLedgerTable.tableName,
+        SENDING_IDENTITIES_TABLE: sendingIdentitiesTable.tableName,
         DEFAULT_FROM_ADDRESS: `"${config.fromDisplayName}" <${config.fromLocalPart}@${config.domain}>`,
         DEFAULT_REPLY_TO: config.replyToAddress,
         DEFAULT_CONFIG_SET: config.configurationSetName,
@@ -72,6 +74,7 @@ export class AdminService extends Construct {
     listsTable.grantReadData(this.function);
     suppressionTable.grantReadData(this.function);
     subscriptionLedgerTable.grantReadData(this.function);
+    sendingIdentitiesTable.grantReadData(this.function);
 
     this.apiKeySecret.grantRead(this.function);
 

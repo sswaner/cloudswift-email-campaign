@@ -17,7 +17,10 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
     const config = lexaraConfig;
 
     // Data layer: S3, DynamoDB, Glue/Athena
-    const dataLayer = new DataLayer(this, 'DataLayer', { config });
+    const dataLayer = new DataLayer(this, 'DataLayer', {
+      config,
+      existingSendingIdentitiesTableName: `${config.tenantName}-sending-identities`,
+    });
 
     // SES foundation: identity, config set, event destinations
     const sesFoundation = new SesFoundation(this, 'SesFoundation', {
@@ -79,6 +82,7 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
       listsTable: dataLayer.listsTable,
       suppressionTable: dataLayer.suppressionTable,
       subscriptionLedgerTable: dataLayer.subscriptionLedgerTable,
+      sendingIdentitiesTable: dataLayer.sendingIdentitiesTable,
       emailIdentity: sesFoundation.emailIdentity,
       contactEnhancementQueue: dataLayer.contactEnhancementQueue,
     });
