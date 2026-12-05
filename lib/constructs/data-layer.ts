@@ -5,6 +5,7 @@ import * as glue from 'aws-cdk-lib/aws-glue';
 import * as kms from 'aws-cdk-lib/aws-kms';
 import { Construct } from 'constructs';
 import { EmailCampaignConfig } from '../config';
+import { CAMPAIGNS_BY_TENANT_INDEX } from '../tenant-ownership';
 
 export interface DataLayerProps {
   config: EmailCampaignConfig;
@@ -21,6 +22,7 @@ export class DataLayer extends Construct {
   public readonly sendingDomainsTable: dynamodb.Table;
   public readonly listsTable: dynamodb.Table;
   public readonly campaignsTable: dynamodb.Table;
+  public readonly sendingIdentitiesTable: dynamodb.Table;
   public readonly recipientsTable: dynamodb.Table;
   public readonly suppressionTable: dynamodb.Table;
   public readonly subscriptionLedgerTable: dynamodb.Table;
@@ -107,6 +109,21 @@ export class DataLayer extends Construct {
       ...tableDefaults,
       tableName: `${config.tenantName}-campaigns`,
       partitionKey: { name: 'campaign_id', type: dynamodb.AttributeType.STRING },
+    });
+    // Additive. Items without tenant_id stay in the base table and are absent from this index.
+    this.campaignsTable.addGlobalSecondaryIndex({
+      indexName: CAMPAIGNS_BY_TENANT_INDEX,
+      partitionKey: { name: 'tenant_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'campaign_id', type: dynamodb.AttributeType.STRING },
+      projectionType: dynamodb.ProjectionType.ALL,
+    });
+
+    // Additive registry. Rows are created by onboarding, not by this stack.
+    this.sendingIdentitiesTable = new dynamodb.Table(this, 'SendingIdentities', {
+      ...tableDefaults,
+      tableName: `${config.tenantName}-sending-identities`,
+      partitionKey: { name: 'tenant_id', type: dynamodb.AttributeType.STRING },
+      sortKey: { name: 'identity_id', type: dynamodb.AttributeType.STRING },
     });
 
     this.recipientsTable = new dynamodb.Table(this, 'Recipients', {

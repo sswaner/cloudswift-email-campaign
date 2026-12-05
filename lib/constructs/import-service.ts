@@ -13,6 +13,7 @@ export interface ImportServiceProps {
   recipientsTable: dynamodb.ITable;
   suppressionTable: dynamodb.ITable;
   listsTable: dynamodb.ITable;
+  campaignsTable: dynamodb.ITable;
   defaultCampaignId?: string;
 }
 
@@ -21,7 +22,7 @@ export class ImportService extends Construct {
 
   constructor(scope: Construct, id: string, props: ImportServiceProps) {
     super(scope, id);
-    const { config, listBucket, contactsTable, recipientsTable, suppressionTable, listsTable, defaultCampaignId } = props;
+    const { config, listBucket, contactsTable, recipientsTable, suppressionTable, listsTable, campaignsTable, defaultCampaignId } = props;
 
     this.function = new lambda.NodejsFunction(this, 'ImportFunction', {
       entry: 'lambda/import/index.ts',
@@ -34,6 +35,7 @@ export class ImportService extends Construct {
         RECIPIENTS_TABLE: recipientsTable.tableName,
         SUPPRESSION_TABLE: suppressionTable.tableName,
         LISTS_TABLE: listsTable.tableName,
+        CAMPAIGNS_TABLE: campaignsTable.tableName,
         DEFAULT_CAMPAIGN_ID: defaultCampaignId || 'michigan-bar-2026',
       },
       bundling: {
@@ -47,12 +49,13 @@ export class ImportService extends Construct {
     recipientsTable.grantReadWriteData(this.function);
     suppressionTable.grantReadData(this.function);
     listsTable.grantWriteData(this.function);
+    campaignsTable.grantReadData(this.function);
     listBucket.grantRead(this.function);
 
     listBucket.addEventNotification(
       s3.EventType.OBJECT_CREATED,
       new s3n.LambdaDestination(this.function),
-      { prefix: 'uploads/' },
+      { prefix: 'tenants/' },
     );
   }
 }

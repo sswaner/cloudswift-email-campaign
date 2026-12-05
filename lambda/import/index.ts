@@ -5,6 +5,8 @@ import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { createHash } from 'crypto';
 import { parse } from 'csv-parse/sync';
 import { ulid } from 'ulidx';
+import { storedTenantId, withTenantId } from '../../lib/tenant-ownership';
+import { listObjectForCampaign } from '../../lib/sending-identity';
 
 const s3Client = new S3Client({});
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -14,6 +16,7 @@ interface Context {
   recipientsTable: string;
   suppressionTable: string;
   listsTable: string;
+  campaignsTable: string;
   defaultCampaignId: string;
   defaultProvider: string;
 }
@@ -24,6 +27,7 @@ function getContext(campaignId?: string): Context {
     recipientsTable: requireEnv('RECIPIENTS_TABLE'),
     suppressionTable: requireEnv('SUPPRESSION_TABLE'),
     listsTable: requireEnv('LISTS_TABLE'),
+    campaignsTable: requireEnv('CAMPAIGNS_TABLE'),
     defaultCampaignId: campaignId || process.env.DEFAULT_CAMPAIGN_ID || 'michigan-bar-2026',
     defaultProvider: process.env.DEFAULT_PROVIDER || 'unknown',
   };
@@ -133,6 +137,14 @@ async function existingRecipientByEmailCampaign(ctx: Context, emailHash: string,
   return item ? { recipient_id: item.recipient_id as string } : null;
 }
 
+async function campaignTenantId(ctx: Context, campaignId: string): Promise<string | undefined> {
+  const result = await docClient.send(new GetCommand({
+    TableName: ctx.campaignsTable,
+    Key: { campaign_id: campaignId },
+  }));
+  return storedTenantId(result.Item?.tenant_id);
+}
+
 async function existingContactByEmail(ctx: Context, emailHash: string): Promise<{ contact_id: string } | null> {
   const result = await docClient.send(
     new QueryCommand({
@@ -165,13 +177,20 @@ export const handler: S3Handler = async (event: S3Event) => {
   for (const record of event.Records) {
     const bucket = record.s3.bucket.name;
     const key = decodeURIComponent(record.s3.object.key.replace(/\+/g, ' '));
-    const listId = key.split('/')[0] || 'default';
 
     console.log(`Importing s3://${bucket}/${key}`);
 
     const head = await s3Client.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
     const campaignId = head.Metadata?.['campaign-id'] || head.Metadata?.['campaign_id'];
     const ctx = getContext(campaignId);
+    const campaignOwner = await campaignTenantId(ctx, ctx.defaultCampaignId);
+    const located = listObjectForCampaign(key, campaignOwner);
+    if (!located.ok) {
+      console.log(`Skipping ${key}: ${located.reason}`);
+      continue;
+    }
+    const tenantId = located.tenantId;
+    const listId = located.listId;
     console.log(`Campaign: ${ctx.defaultCampaignId}`);
 
     const obj = await s3Client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
@@ -251,7 +270,7 @@ export const handler: S3Handler = async (event: S3Event) => {
         contactId = existingContact.contact_id;
       }
 
-      recipientsBatch.push({
+      recipientsBatch.push(withTenantId({
         campaign_id: ctx.defaultCampaignId,
         recipient_id: ulid(),
         contact_id: contactId,
@@ -263,7 +282,7 @@ export const handler: S3Handler = async (event: S3Event) => {
         status: 'QUEUED',
         list_id: listId,
         created_at: now,
-      });
+      }, tenantId));
       results.recipientsCreated++;
       results.valid++;
 
@@ -288,7 +307,7 @@ export const handler: S3Handler = async (event: S3Event) => {
           [ctx.listsTable]: [
             {
               PutRequest: {
-                Item: {
+                Item: withTenantId({
                   list_id: listId,
                   s3_key: key,
                   s3_bucket: bucket,
@@ -303,7 +322,7 @@ export const handler: S3Handler = async (event: S3Event) => {
                     contacts_created: results.contactsCreated,
                     recipients_created: results.recipientsCreated,
                   },
-                },
+                }, tenantId),
               },
             },
           ],

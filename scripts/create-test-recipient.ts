@@ -2,6 +2,7 @@ import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-sec
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient, PutCommand } from '@aws-sdk/lib-dynamodb';
 import { createSecureToken, generateMailtoToken } from '../lib/tokens';
+import { isValidTenantId } from '../lib/tenant-ownership';
 import { ulid } from 'ulidx';
 import { createHash } from 'crypto';
 
@@ -10,9 +11,10 @@ const secretArn = process.env.TOKEN_KEYS_SECRET_ARN || '';
 const contactsTable = process.env.CONTACTS_TABLE || '';
 const recipientsTable = process.env.RECIPIENTS_TABLE || '';
 const unsubTokensTable = process.env.UNSUB_TOKENS_TABLE || '';
+const tenantId = (process.env.TENANT_ID || '').trim();
 
-if (!secretArn || !contactsTable || !recipientsTable || !unsubTokensTable) {
-  console.error('Set TOKEN_KEYS_SECRET_ARN, CONTACTS_TABLE, RECIPIENTS_TABLE, UNSUB_TOKENS_TABLE');
+if (!secretArn || !contactsTable || !recipientsTable || !unsubTokensTable || !isValidTenantId(tenantId)) {
+  console.error('Set TOKEN_KEYS_SECRET_ARN, CONTACTS_TABLE, RECIPIENTS_TABLE, UNSUB_TOKENS_TABLE, TENANT_ID');
   process.exit(1);
 }
 
@@ -59,6 +61,7 @@ async function main() {
       Item: {
         campaign_id: campaignId,
         recipient_id: recipientId,
+        tenant_id: tenantId,
         contact_id: contactId,
         email,
         email_hash: emailHash,
