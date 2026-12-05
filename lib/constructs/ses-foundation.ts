@@ -53,13 +53,13 @@ export class SesFoundation extends Construct {
     const cfnTrackingIdentity = trackingIdentity.node.defaultChild as ses.CfnEmailIdentity;
 
     new cdk.CfnOutput(this, 'TrackingDomainDkim1', {
-      value: `${cfnTrackingIdentity.attrDkimDnsTokenName1}._domainkey.${trackingDomain} CNAME -> ${cfnTrackingIdentity.attrDkimDnsTokenValue1}`,
+      value: `${cfnTrackingIdentity.attrDkimDnsTokenName1} CNAME -> ${cfnTrackingIdentity.attrDkimDnsTokenValue1}`,
     });
     new cdk.CfnOutput(this, 'TrackingDomainDkim2', {
-      value: `${cfnTrackingIdentity.attrDkimDnsTokenName2}._domainkey.${trackingDomain} CNAME -> ${cfnTrackingIdentity.attrDkimDnsTokenValue2}`,
+      value: `${cfnTrackingIdentity.attrDkimDnsTokenName2} CNAME -> ${cfnTrackingIdentity.attrDkimDnsTokenValue2}`,
     });
     new cdk.CfnOutput(this, 'TrackingDomainDkim3', {
-      value: `${cfnTrackingIdentity.attrDkimDnsTokenName3}._domainkey.${trackingDomain} CNAME -> ${cfnTrackingIdentity.attrDkimDnsTokenValue3}`,
+      value: `${cfnTrackingIdentity.attrDkimDnsTokenName3} CNAME -> ${cfnTrackingIdentity.attrDkimDnsTokenValue3}`,
     });
 
     // SNS topic for SES events (avoids EventBridge source restrictions)
