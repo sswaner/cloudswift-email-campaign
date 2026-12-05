@@ -1,4 +1,7 @@
 import * as cdk from 'aws-cdk-lib/core';
+import * as lambda from 'aws-cdk-lib/aws-lambda-nodejs';
+import * as lambdaRuntime from 'aws-cdk-lib/aws-lambda';
+import * as lambdaEventSources from 'aws-cdk-lib/aws-lambda-event-sources';
 import { Construct } from 'constructs';
 import { lexaraConfig } from './config';
 import { DataLayer } from './constructs/data-layer';
@@ -86,6 +89,33 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
       emailIdentity: sesFoundation.emailIdentity,
       contactEnhancementQueue: dataLayer.contactEnhancementQueue,
     });
+
+    // Contact enhancement worker: SQS → Lambda → DynamoDB
+    const enhancementWorker = new lambda.NodejsFunction(this, 'EnhancementWorker', {
+      entry: 'lambda/enhancement-worker/index.ts',
+      handler: 'handler',
+      runtime: lambdaRuntime.Runtime.NODEJS_22_X,
+      timeout: cdk.Duration.minutes(1),
+      memorySize: 256,
+      reservedConcurrentExecutions: 10,
+      environment: {
+        CONTACTS_TABLE: dataLayer.contactsTable.tableName,
+      },
+      bundling: {
+        minify: true,
+        sourceMap: true,
+        target: 'es2022',
+      },
+    });
+    enhancementWorker.addEventSource(
+      new lambdaEventSources.SqsEventSource(dataLayer.contactEnhancementQueue, {
+        batchSize: 10,
+        maxBatchingWindow: cdk.Duration.seconds(5),
+        reportBatchItemFailures: true,
+      }),
+    );
+    dataLayer.contactsTable.grantReadWriteData(enhancementWorker);
+    dataLayer.contactEnhancementQueue.grantConsumeMessages(enhancementWorker);
 
     // Remote MCP server for Claude Custom Connectors
     new McpService(this, 'McpService', {
