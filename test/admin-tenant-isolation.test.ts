@@ -130,7 +130,7 @@ function resetStore() {
 }
 
 function installFakes() {
-  ddbMock.on(GetCommand).callsFake((input) => {
+  ddbMock.on(GetCommand).callsFake((input: any) => {
     if (input.TableName === 'campaigns') {
       const item = store.campaigns.find((row) => row.campaign_id === input.Key?.campaign_id);
       return item ? { Item: item } : {};
@@ -145,7 +145,7 @@ function installFakes() {
     }
     return {};
   });
-  ddbMock.on(QueryCommand).callsFake((input) => {
+  ddbMock.on(QueryCommand).callsFake((input: any) => {
     if (input.TableName === 'sending-identities') {
       const tenant = input.ExpressionAttributeValues?.[':t'];
       const items = store.poisonSenders ? store.senders : store.senders.filter((row) => row.tenant_id === tenant);
@@ -180,7 +180,7 @@ function installFakes() {
     }
     return { Items: [], Count: 0 };
   });
-  ddbMock.on(ScanCommand).callsFake((input) => {
+  ddbMock.on(ScanCommand).callsFake((input: any) => {
     if (input.TableName === 'campaigns') return { Items: store.campaigns };
     if (input.TableName === 'recipients') {
       const campaignId = input.ExpressionAttributeValues?.[':c'];
@@ -191,7 +191,7 @@ function installFakes() {
     }
     return { Items: [] };
   });
-  ddbMock.on(PutCommand).callsFake((input) => {
+  ddbMock.on(PutCommand).callsFake((input: any) => {
     const item = input.Item as Row;
     if (input.TableName === 'campaigns') {
       const exists = store.campaigns.some((row) => row.campaign_id === item.campaign_id);
@@ -213,7 +213,7 @@ function installFakes() {
     }
     return {};
   });
-  ddbMock.on(UpdateCommand).callsFake((input) => {
+  ddbMock.on(UpdateCommand).callsFake((input: any) => {
     const current = store.campaigns.find((row) => row.campaign_id === input.Key?.campaign_id);
     const tenant = input.ExpressionAttributeValues?.[':tenant'];
     if (!current || current.tenant_id !== tenant) throw conditionalFailed();
@@ -230,7 +230,7 @@ function installFakes() {
     }
     return {};
   });
-  ddbMock.on(BatchWriteCommand).callsFake((input) => {
+  ddbMock.on(BatchWriteCommand).callsFake((input: any) => {
     const requestItems = input.RequestItems || {};
     for (const table of Object.keys(requestItems)) {
       const requests = requestItems[table] as Array<{ PutRequest?: { Item?: Row } }>;
