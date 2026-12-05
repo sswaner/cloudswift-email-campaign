@@ -9,6 +9,7 @@ import { ImportService } from './constructs/import-service';
 import { EventPipeline } from './constructs/event-pipeline';
 import { AdminService } from './constructs/admin-service';
 import { McpService } from './constructs/mcp-service';
+import { Monitoring } from './constructs/monitoring';
 
 export class CloudswiftEmailCampaignStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props?: cdk.StackProps) {
@@ -53,7 +54,7 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
     });
 
     // Dispatcher: paced sending
-    new Dispatcher(this, 'Dispatcher', {
+    const dispatcher = new Dispatcher(this, 'Dispatcher', {
       config,
       recipientsTable: dataLayer.recipientsTable,
       unsubTokensTable: unsubscribeService.unsubTokensTable,
@@ -86,6 +87,14 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
       sendingIdentitiesTable: dataLayer.sendingIdentitiesTable,
       emailIdentity: sesFoundation.emailIdentity,
       contactEnhancementQueue: dataLayer.contactEnhancementQueue,
+    });
+
+    // CloudWatch alarms for operational health
+    new Monitoring(this, 'Monitoring', {
+      dispatcherFunction: dispatcher.function,
+      adminFunction: adminService.function,
+      enhancementDlq: dataLayer.contactEnhancementQueue.deadLetterQueue?.queue,
+      alertEmail: config.alertEmail,
     });
 
     // Remote MCP server for Claude Custom Connectors
