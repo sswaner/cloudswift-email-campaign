@@ -71,7 +71,7 @@ export class AdminService extends Construct {
     campaignsTable.grantReadWriteData(this.function);
     recipientsTable.grantReadWriteData(this.function);
     contactsTable.grantReadWriteData(this.function);
-    listsTable.grantReadData(this.function);
+    listsTable.grantReadWriteData(this.function);
     suppressionTable.grantReadData(this.function);
     subscriptionLedgerTable.grantReadData(this.function);
     sendingIdentitiesTable.grantReadData(this.function);

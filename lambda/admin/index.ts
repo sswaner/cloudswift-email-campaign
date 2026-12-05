@@ -517,7 +517,8 @@ async function batchGetContacts(
       );
       const items = (result.Responses?.[ctx.contactsTable] || []) as Record<string, unknown>[];
       contacts.push(...items);
-      unprocessedKeys = result.UnprocessedKeys?.[ctx.contactsTable] as Record<string, unknown>[] | undefined;
+      const pending = result.UnprocessedKeys?.[ctx.contactsTable] as { Keys?: Record<string, unknown>[] } | undefined;
+      unprocessedKeys = pending?.Keys;
     }
     if (unprocessedKeys && unprocessedKeys.length > 0) {
       throw new Error(`Failed to fetch ${unprocessedKeys.length} contacts`);
