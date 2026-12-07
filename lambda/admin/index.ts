@@ -297,7 +297,8 @@ async function createSendingIdentity(ctx: Context, tenantId: string, body: Recor
     await docClient.send(new PutCommand({
       TableName: ctx.sendingIdentitiesTable,
       Item: item,
-      ConditionExpression: 'attribute_not_exists(identity_id)',
+      ConditionExpression: 'attribute_not_exists(identity_id) OR verification_status = :deleted',
+      ExpressionAttributeValues: { ':deleted': 'DELETED' },
     }));
   } catch (err: any) {
     if (err.name === 'ConditionalCheckFailedException') {
@@ -349,7 +350,7 @@ async function getSendingIdentityVerification(ctx: Context, tenantId: string, id
   let dkimTokens: string[] | undefined;
   try {
     const identity = await sesClient.send(new GetEmailIdentityCommand({ EmailIdentity: value }));
-    status = (identity.DkimAttributes?.Status as string) || (identity.VerifiedForSendingStatus ? 'SUCCESS' : 'PENDING');
+    status = (identity.VerificationStatus as string) || (identity.DkimAttributes?.Status as string) || 'UNKNOWN';
     dkimTokens = (identity.DkimAttributes?.Tokens || []) as string[];
   } catch (err: any) {
     console.error('SES GetEmailIdentity failed:', err);
