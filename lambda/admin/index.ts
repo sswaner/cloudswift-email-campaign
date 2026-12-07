@@ -189,12 +189,15 @@ async function loadSendingIdentities(ctx: Context, tenantId: string): Promise<Se
       if (storedTenantId(item.tenant_id) !== tenantId) continue;
       if (item.kind !== 'domain' && item.kind !== 'address') continue;
       if (typeof item.value !== 'string' || !item.value.trim()) continue;
+      if (item.verification_status === 'DELETED') continue;
       identities.push({
         tenant_id: tenantId,
         identity_id: typeof item.identity_id === 'string' ? item.identity_id : '',
         kind: item.kind,
         value: item.value.trim().toLowerCase(),
         configuration_set_name: typeof item.configuration_set_name === 'string' ? item.configuration_set_name.trim() : undefined,
+        verification_status: typeof item.verification_status === 'string' ? item.verification_status.trim() : undefined,
+        dkim_tokens: Array.isArray(item.dkim_tokens) ? (item.dkim_tokens as string[]).filter((t) => typeof t === 'string' && t) : undefined,
       });
     }
     exclusiveStartKey = result.LastEvaluatedKey;
@@ -290,9 +293,21 @@ async function createSendingIdentity(ctx: Context, tenantId: string, body: Recor
     updated_at: now,
   };
 
-  await docClient.send(new PutCommand({ TableName: ctx.sendingIdentitiesTable, Item: item }));
+  try {
+    await docClient.send(new PutCommand({
+      TableName: ctx.sendingIdentitiesTable,
+      Item: item,
+      ConditionExpression: 'attribute_not_exists(identity_id)',
+    }));
+  } catch (err: any) {
+    if (err.name === 'ConditionalCheckFailedException') {
+      return jsonResponse(409, { error: 'Identity already exists' });
+    }
+    console.error('DynamoDB PutCommand failed:', err);
+    return jsonResponse(502, { error: err.message || 'Could not store identity' });
+  }
 
-  return jsonResponse(200, {
+  return jsonResponse(201, {
     identity: { kind, value, identity_id: identityId, verification_status: 'PENDING', dkim_tokens: dkimTokens },
   });
 }
@@ -315,8 +330,7 @@ async function deleteSendingIdentity(ctx: Context, tenantId: string, identityId:
     new UpdateCommand({
       TableName: ctx.sendingIdentitiesTable,
       Key: { tenant_id: tenantId, identity_id: identityId },
-      UpdateExpression: 'SET #status = :deleted, updated_at = :now',
-      ExpressionAttributeNames: { '#status': 'status' },
+      UpdateExpression: 'SET verification_status = :deleted, updated_at = :now',
       ExpressionAttributeValues: { ':deleted': 'DELETED', ':now': new Date().toISOString() },
     }),
   );
@@ -351,7 +365,16 @@ async function getSendingIdentityVerification(ctx: Context, tenantId: string, id
     }),
   );
 
-  return jsonResponse(200, { identity_id: identityId, value, verification_status: status, dkim_tokens: dkimTokens });
+  const kind = (result.Item.kind as 'domain' | 'address') || 'domain';
+  return jsonResponse(200, {
+    identity: {
+      identity_id: identityId,
+      kind,
+      value,
+      verification_status: status,
+      dkim_tokens: dkimTokens,
+    },
+  });
 }
 
 async function resolveTenantSending(

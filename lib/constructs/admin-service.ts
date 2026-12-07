@@ -74,7 +74,7 @@ export class AdminService extends Construct {
     listsTable.grantReadWriteData(this.function);
     suppressionTable.grantReadData(this.function);
     subscriptionLedgerTable.grantReadData(this.function);
-    sendingIdentitiesTable.grantReadData(this.function);
+    sendingIdentitiesTable.grantReadWriteData(this.function);
 
     this.apiKeySecret.grantRead(this.function);
 
@@ -103,7 +103,6 @@ export class AdminService extends Construct {
           'ses:DeleteEmailIdentity',
           'ses:GetEmailIdentity',
           'ses:GetAccount',
-          'ses:PutEmailIdentityDkimSigningAttributes',
         ],
         resources: ['*'],
       }),
