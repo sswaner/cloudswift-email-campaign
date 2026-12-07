@@ -102,6 +102,7 @@ export class AdminService extends Construct {
           'ses:CreateEmailIdentity',
           'ses:DeleteEmailIdentity',
           'ses:GetEmailIdentity',
+          'ses:GetAccount',
           'ses:PutEmailIdentityDkimSigningAttributes',
         ],
         resources: ['*'],

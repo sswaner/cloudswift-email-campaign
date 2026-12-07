@@ -2,7 +2,7 @@ import { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
 import { DynamoDBDocumentClient, GetCommand, QueryCommand, ScanCommand, PutCommand, UpdateCommand, BatchWriteCommand, BatchGetCommand } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { SESv2Client, SendEmailCommand, CreateEmailIdentityCommand, DeleteEmailIdentityCommand, GetEmailIdentityCommand } from '@aws-sdk/client-sesv2';
+import { SESv2Client, SendEmailCommand, CreateEmailIdentityCommand, DeleteEmailIdentityCommand, GetEmailIdentityCommand, GetAccountCommand } from '@aws-sdk/client-sesv2';
 import { SQSClient, SendMessageCommand, SendMessageBatchCommand, type SendMessageBatchRequestEntry } from '@aws-sdk/client-sqs';
 import { createHash } from 'crypto';
 import { ulid } from 'ulidx';
@@ -213,6 +213,30 @@ async function listSendingIdentities(ctx: Context, tenantId: string) {
       dkim_tokens: identity.dkim_tokens || undefined,
     })),
   });
+}
+
+async function getAccount(ctx: Context, _tenantId: string) {
+  try {
+    const account = await sesClient.send(new GetAccountCommand({}));
+    return jsonResponse(200, {
+      account: {
+        sending_enabled: account.SendingEnabled,
+        production_access_enabled: account.ProductionAccessEnabled,
+        enforcement_status: account.EnforcementStatus,
+        send_quota: account.SendQuota
+          ? {
+              max_sends_24_hours: account.SendQuota.Max24HourSend,
+              max_send_rate: account.SendQuota.MaxSendRate,
+              sent_last_24_hours: account.SendQuota.SentLast24Hours,
+            }
+          : undefined,
+
+      },
+    });
+  } catch (err: any) {
+    console.error('SES GetAccount failed:', err);
+    return jsonResponse(502, { error: err.message || 'Could not fetch SES account' });
+  }
 }
 
 async function createSendingIdentity(ctx: Context, tenantId: string, body: Record<string, unknown>) {
@@ -1211,6 +1235,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   try {
     if (path === '/sending-identities' && method === 'GET') return await listSendingIdentities(ctx, tenantId);
     if (path === '/sending-identities' && method === 'POST') return await createSendingIdentity(ctx, tenantId, body);
+    if (path === '/account' && method === 'GET') return await getAccount(ctx, tenantId);
     if (path.match(/^\/sending-identities\/[^/]+\/[^/]+\/verification$/) && method === 'GET') {
       const parts = path.split('/');
       return await getSendingIdentityVerification(ctx, tenantId, identityIdFor(parts[2] as 'domain' | 'address', decodeURIComponent(parts[3])));
