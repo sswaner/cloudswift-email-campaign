@@ -74,7 +74,7 @@ export class AdminService extends Construct {
     listsTable.grantReadWriteData(this.function);
     suppressionTable.grantReadData(this.function);
     subscriptionLedgerTable.grantReadData(this.function);
-    sendingIdentitiesTable.grantReadData(this.function);
+    sendingIdentitiesTable.grantReadWriteData(this.function);
 
     this.apiKeySecret.grantRead(this.function);
 
@@ -94,6 +94,17 @@ export class AdminService extends Construct {
         resources: [
           `arn:aws:ses:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:configuration-set/${props.config.configurationSetName}`,
         ],
+      }),
+    );
+    this.function.addToRolePolicy(
+      new cdk.aws_iam.PolicyStatement({
+        actions: [
+          'ses:CreateEmailIdentity',
+          'ses:DeleteEmailIdentity',
+          'ses:GetEmailIdentity',
+          'ses:GetAccount',
+        ],
+        resources: ['*'],
       }),
     );
 
