@@ -123,6 +123,22 @@ describe('POST /sending-identities', () => {
     expect(body.identity.dkim_tokens).toEqual(['abc123', 'def456']);
   });
 
+  it('can re-create a previously soft-deleted identity', async () => {
+    sesMock.on(CreateEmailIdentityCommand).resolves({});
+    sesMock.on(GetEmailIdentityCommand).resolves({
+      DkimAttributes: { Tokens: ['new-token'] },
+    });
+    ddbMock.on(PutCommand).resolves({});
+
+    const response = await json(
+      event({ method: 'POST', path: '/sending-identities', tenantId: 'tenant-a', body: JSON.stringify({ kind: 'domain', value: 'deleted.test' }) }),
+    );
+    expect(response.statusCode).toBe(201);
+    const body = JSON.parse(response.body);
+    expect(body.identity.value).toBe('deleted.test');
+    expect(body.identity.verification_status).toBe('PENDING');
+  });
+
   it('returns 409 when the identity already exists', async () => {
     const err = new Error('The conditional request failed');
     err.name = 'ConditionalCheckFailedException';
