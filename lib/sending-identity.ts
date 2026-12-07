@@ -15,6 +15,10 @@ export interface SendingIdentity {
   kind: SendingIdentityKind;
   value: string;
   configuration_set_name?: string;
+  verification_status?: string;
+  dkim_tokens?: string[];
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface ResolvedSending {

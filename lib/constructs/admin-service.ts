@@ -96,6 +96,17 @@ export class AdminService extends Construct {
         ],
       }),
     );
+    this.function.addToRolePolicy(
+      new cdk.aws_iam.PolicyStatement({
+        actions: [
+          'ses:CreateEmailIdentity',
+          'ses:DeleteEmailIdentity',
+          'ses:GetEmailIdentity',
+          'ses:PutEmailIdentityDkimSigningAttributes',
+        ],
+        resources: ['*'],
+      }),
+    );
 
     this.api = new apigwv2.HttpApi(this, 'AdminApi', {
       apiName: `${config.tenantName}-admin-api`,

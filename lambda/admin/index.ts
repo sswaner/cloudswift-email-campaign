@@ -2,7 +2,7 @@ import { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { SecretsManagerClient, GetSecretValueCommand } from '@aws-sdk/client-secrets-manager';
 import { DynamoDBDocumentClient, GetCommand, QueryCommand, ScanCommand, PutCommand, UpdateCommand, BatchWriteCommand, BatchGetCommand } from '@aws-sdk/lib-dynamodb';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { SESv2Client, SendEmailCommand } from '@aws-sdk/client-sesv2';
+import { SESv2Client, SendEmailCommand, CreateEmailIdentityCommand, DeleteEmailIdentityCommand, GetEmailIdentityCommand } from '@aws-sdk/client-sesv2';
 import { SQSClient, SendMessageCommand, SendMessageBatchCommand, type SendMessageBatchRequestEntry } from '@aws-sdk/client-sqs';
 import { createHash } from 'crypto';
 import { ulid } from 'ulidx';
@@ -13,7 +13,7 @@ import {
   withTenantId,
   type TestSendRecord,
 } from '../../lib/tenant-ownership';
-import { resolveSending, type SendingIdentity } from '../../lib/sending-identity';
+import { resolveSending, identityIdFor, type SendingIdentity, type SendingIdentityKind } from '../../lib/sending-identity';
 
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const sesClient = new SESv2Client({});
@@ -209,8 +209,125 @@ async function listSendingIdentities(ctx: Context, tenantId: string) {
       kind: identity.kind,
       value: identity.value,
       configuration_set_name: identity.configuration_set_name || null,
+      verification_status: identity.verification_status || 'UNKNOWN',
+      dkim_tokens: identity.dkim_tokens || undefined,
     })),
   });
+}
+
+async function createSendingIdentity(ctx: Context, tenantId: string, body: Record<string, unknown>) {
+  const kind = body.kind === 'domain' || body.kind === 'address' ? body.kind : undefined;
+  const value = typeof body.value === 'string' ? body.value.trim().toLowerCase() : '';
+  if (!kind || !value) {
+    return jsonResponse(400, { error: 'kind and value are required' });
+  }
+  if (kind === 'address' && !isValidEmail(value)) {
+    return jsonResponse(400, { error: 'value must be a valid email address' });
+  }
+  if (kind === 'domain' && !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(value)) {
+    return jsonResponse(400, { error: 'value must be a valid domain' });
+  }
+
+  const identityId = identityIdFor(kind as SendingIdentityKind, value);
+
+  // Create in SES
+  try {
+    const input: any = { EmailIdentity: value };
+    if (kind === 'domain') {
+      input.DkimSigningAttributes = { NextSigningKeyLength: 'RSA_2048' };
+    }
+    await sesClient.send(new CreateEmailIdentityCommand(input));
+  } catch (err: any) {
+    console.error('SES CreateEmailIdentity failed:', err);
+    return jsonResponse(502, { error: err.message || 'SES identity creation failed' });
+  }
+
+  // Retrieve DKIM tokens for domains
+  let dkimTokens: string[] | undefined;
+  if (kind === 'domain') {
+    try {
+      const result = await sesClient.send(new GetEmailIdentityCommand({ EmailIdentity: value }));
+      dkimTokens = (result.DkimAttributes?.Tokens || []) as string[];
+    } catch (err: any) {
+      console.error('SES GetEmailIdentity failed:', err);
+    }
+  }
+
+  const now = new Date().toISOString();
+  const item: Record<string, unknown> = {
+    tenant_id: tenantId,
+    identity_id: identityId,
+    kind,
+    value,
+    configuration_set_name: undefined,
+    verification_status: 'PENDING',
+    dkim_tokens: dkimTokens,
+    created_at: now,
+    updated_at: now,
+  };
+
+  await docClient.send(new PutCommand({ TableName: ctx.sendingIdentitiesTable, Item: item }));
+
+  return jsonResponse(200, {
+    identity: { kind, value, identity_id: identityId, verification_status: 'PENDING', dkim_tokens: dkimTokens },
+  });
+}
+
+async function deleteSendingIdentity(ctx: Context, tenantId: string, identityId: string) {
+  const result = await docClient.send(
+    new GetCommand({ TableName: ctx.sendingIdentitiesTable, Key: { tenant_id: tenantId, identity_id: identityId } }),
+  );
+  if (!result.Item || storedTenantId(result.Item.tenant_id) !== tenantId) {
+    return jsonResponse(404, { error: 'Identity not found' });
+  }
+  const value = (result.Item.value as string) || '';
+  try {
+    await sesClient.send(new DeleteEmailIdentityCommand({ EmailIdentity: value }));
+  } catch (err: any) {
+    console.error('SES DeleteEmailIdentity failed:', err);
+    return jsonResponse(502, { error: err.message || 'SES identity deletion failed' });
+  }
+  await docClient.send(
+    new UpdateCommand({
+      TableName: ctx.sendingIdentitiesTable,
+      Key: { tenant_id: tenantId, identity_id: identityId },
+      UpdateExpression: 'SET #status = :deleted, updated_at = :now',
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: { ':deleted': 'DELETED', ':now': new Date().toISOString() },
+    }),
+  );
+  return jsonResponse(200, { identity_id: identityId, deleted: true });
+}
+
+async function getSendingIdentityVerification(ctx: Context, tenantId: string, identityId: string) {
+  const result = await docClient.send(
+    new GetCommand({ TableName: ctx.sendingIdentitiesTable, Key: { tenant_id: tenantId, identity_id: identityId } }),
+  );
+  if (!result.Item || storedTenantId(result.Item.tenant_id) !== tenantId) {
+    return jsonResponse(404, { error: 'Identity not found' });
+  }
+  const value = (result.Item.value as string) || '';
+  let status = 'UNKNOWN';
+  let dkimTokens: string[] | undefined;
+  try {
+    const identity = await sesClient.send(new GetEmailIdentityCommand({ EmailIdentity: value }));
+    status = (identity.DkimAttributes?.Status as string) || (identity.VerifiedForSendingStatus ? 'SUCCESS' : 'PENDING');
+    dkimTokens = (identity.DkimAttributes?.Tokens || []) as string[];
+  } catch (err: any) {
+    console.error('SES GetEmailIdentity failed:', err);
+    return jsonResponse(502, { error: err.message || 'Could not fetch verification status' });
+  }
+
+  await docClient.send(
+    new UpdateCommand({
+      TableName: ctx.sendingIdentitiesTable,
+      Key: { tenant_id: tenantId, identity_id: identityId },
+      UpdateExpression: 'SET verification_status = :status, dkim_tokens = :tokens, updated_at = :now',
+      ExpressionAttributeValues: { ':status': status, ':tokens': dkimTokens, ':now': new Date().toISOString() },
+    }),
+  );
+
+  return jsonResponse(200, { identity_id: identityId, value, verification_status: status, dkim_tokens: dkimTokens });
 }
 
 async function resolveTenantSending(
@@ -1093,6 +1210,15 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
   try {
     if (path === '/sending-identities' && method === 'GET') return await listSendingIdentities(ctx, tenantId);
+    if (path === '/sending-identities' && method === 'POST') return await createSendingIdentity(ctx, tenantId, body);
+    if (path.match(/^\/sending-identities\/[^/]+\/[^/]+\/verification$/) && method === 'GET') {
+      const parts = path.split('/');
+      return await getSendingIdentityVerification(ctx, tenantId, identityIdFor(parts[2] as 'domain' | 'address', decodeURIComponent(parts[3])));
+    }
+    if (path.match(/^\/sending-identities\/[^/]+\/[^/]+$/) && method === 'DELETE') {
+      const parts = path.split('/');
+      return await deleteSendingIdentity(ctx, tenantId, identityIdFor(parts[2] as 'domain' | 'address', decodeURIComponent(parts[3])));
+    }
     if (path === '/campaigns' && method === 'POST') return await createCampaign(ctx, tenantId, body);
     if (path === '/campaigns' && method === 'GET') return await listCampaigns(ctx, tenantId);
     if (path.match(/^\/campaigns\/[^/]+$/) && method === 'GET') return await getCampaign(ctx, tenantId, path.split('/')[2]);
