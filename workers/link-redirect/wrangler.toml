@@ -1,0 +1,13 @@
+name = "cloudswift-link-redirect"
+main = "src/index.js"
+compatibility_date = "2026-12-16"
+account_id = "a3cce89f2c57186bc125faa4229cd5a9"
+
+[vars]
+AWS_REGION = "us-east-1"
+CLICKS_TABLE = "cloudswift-link-clicks"
+REDIRECTS_TABLE = "cloudswift-link-redirects"
+
+[[routes]]
+pattern = "go.lexara.vip"
+custom_domain = true

@@ -1,0 +1,11 @@
+{
+  "name": "cloudswift-link-redirect",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "aws4fetch": "^1.0.20"
+  }
+}

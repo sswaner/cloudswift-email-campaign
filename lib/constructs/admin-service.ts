@@ -20,7 +20,9 @@ export interface AdminServiceProps {
   subscriptionLedgerTable: dynamodb.ITable;
   sendingIdentitiesTable: dynamodb.ITable;
   emailIdentity: ses.IEmailIdentity;
+  trackingIdentity?: ses.IEmailIdentity;
   contactEnhancementQueue?: sqs.IQueue;
+  linkClicksTableName?: string;
 }
 
 export class AdminService extends Construct {
@@ -30,7 +32,7 @@ export class AdminService extends Construct {
 
   constructor(scope: Construct, id: string, props: AdminServiceProps) {
     super(scope, id);
-    const { config, campaignsTable, recipientsTable, contactsTable, listsTable, suppressionTable, subscriptionLedgerTable, sendingIdentitiesTable } = props;
+    const { config, campaignsTable, recipientsTable, contactsTable, listsTable, suppressionTable, subscriptionLedgerTable, sendingIdentitiesTable, linkClicksTableName } = props;
 
     this.apiKeySecret = new secretsmanager.Secret(this, 'AdminApiKey', {
       description: 'API key for Lexara admin API',
@@ -60,6 +62,7 @@ export class AdminService extends Construct {
         DEFAULT_CONFIG_SET: config.configurationSetName,
         ADMIN_API_KEY_SECRET_ARN: this.apiKeySecret.secretArn,
         CONTACT_ENHANCEMENT_QUEUE_URL: props.contactEnhancementQueue?.queueUrl ?? '',
+        LINK_CLICKS_TABLE: linkClicksTableName ?? '',
       },
       bundling: {
         minify: true,
@@ -82,10 +85,29 @@ export class AdminService extends Construct {
       props.contactEnhancementQueue.grantSendMessages(this.function);
     }
 
+    if (linkClicksTableName) {
+      this.function.addToRolePolicy(
+        new cdk.aws_iam.PolicyStatement({
+          actions: ['dynamodb:Query'],
+          resources: [`arn:aws:dynamodb:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:table/${linkClicksTableName}`],
+        }),
+      );
+      this.function.addToRolePolicy(
+        new cdk.aws_iam.PolicyStatement({
+          actions: ['dynamodb:Query'],
+          resources: [`arn:aws:dynamodb:${cdk.Stack.of(this).region}:${cdk.Stack.of(this).account}:table/${linkClicksTableName}/index/*`],
+        }),
+      );
+    }
+
+    const sendEmailIdentities = [props.emailIdentity.emailIdentityArn];
+    if (props.trackingIdentity) {
+      sendEmailIdentities.push(props.trackingIdentity.emailIdentityArn);
+    }
     this.function.addToRolePolicy(
       new cdk.aws_iam.PolicyStatement({
         actions: ['ses:SendEmail'],
-        resources: [props.emailIdentity.emailIdentityArn],
+        resources: sendEmailIdentities,
       }),
     );
     this.function.addToRolePolicy(

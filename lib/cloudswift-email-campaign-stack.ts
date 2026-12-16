@@ -89,7 +89,9 @@ export class CloudswiftEmailCampaignStack extends cdk.Stack {
       subscriptionLedgerTable: dataLayer.subscriptionLedgerTable,
       sendingIdentitiesTable: dataLayer.sendingIdentitiesTable,
       emailIdentity: sesFoundation.emailIdentity,
+      trackingIdentity: sesFoundation.trackingIdentity,
       contactEnhancementQueue: dataLayer.contactEnhancementQueue,
+      linkClicksTableName: 'cloudswift-link-clicks',
     });
 
     // Contact enhancement worker: SQS → Lambda → DynamoDB

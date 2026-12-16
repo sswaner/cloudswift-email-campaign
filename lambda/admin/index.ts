@@ -807,6 +807,35 @@ async function getCampaignMetrics(ctx: Context, campaignId: string, tenantId: st
   return counts;
 }
 
+async function getLinkClicks(ctx: Context, tenantId: string, campaignId: string): Promise<APIGatewayProxyResultV2> {
+  const tableName = process.env.LINK_CLICKS_TABLE;
+  if (!tableName) {
+    return jsonResponse(503, { error: 'Link clicks table is not configured' });
+  }
+  const owned = await loadOwnedCampaign(ctx, campaignId, tenantId);
+  if (!owned.ok) return owned.response;
+
+  const result = await docClient.send(
+    new QueryCommand({
+      TableName: tableName,
+      IndexName: 'by-campaign',
+      KeyConditionExpression: 'tenant_campaign = :tc',
+      ExpressionAttributeValues: { ':tc': `${tenantId}#${campaignId}` },
+      ScanIndexForward: false,
+      Limit: 500,
+    }),
+  );
+  const clicks = (result.Items || []).map((item) => ({
+    contact_id: item.contact_id,
+    path: item.path,
+    rid: item.rid,
+    ip: item.ip,
+    user_agent: item.user_agent,
+    created_at: item.created_at,
+  }));
+  return jsonResponse(200, { campaign_id: campaignId, count: clicks.length, clicks });
+}
+
 async function queueContactEnhancement(ctx: Context, tenantId: string, contactId: string) {
   const contactResult = await docClient.send(
     new GetCommand({ TableName: ctx.contactsTable, Key: { contact_id: contactId } }),
@@ -1274,6 +1303,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (path.match(/^\/campaigns\/[^/]+$/) && method === 'PATCH') return await updateCampaignState(ctx, tenantId, path.split('/')[2], body);
     if (path.match(/^\/campaigns\/[^/]+\/recipients$/) && method === 'GET') return await listRecipients(ctx, tenantId, path.split('/')[2], query);
     if (path.match(/^\/campaigns\/[^/]+\/recipients$/) && method === 'POST') return await addRecipients(ctx, tenantId, path.split('/')[2], body);
+    if (path.match(/^\/campaigns\/[^/]+\/link-clicks$/) && method === 'GET') return await getLinkClicks(ctx, tenantId, path.split('/')[2]);
     if (path.match(/^\/campaigns\/[^/]+\/test-send$/) && method === 'POST') return await sendTestCampaign(ctx, tenantId, path.split('/')[2], body);
     if (path.match(/^\/campaigns\/[^/]+\/batches\/[^/]+$/) && method === 'GET') return await getBatchMetrics(ctx, tenantId, path.split('/')[2], path.split('/')[4]);
     if (path.match(/^\/campaigns\/[^/]+\/enhancements$/) && method === 'POST') return await queueCampaignEnhancements(ctx, tenantId, path.split('/')[2]);

@@ -14,6 +14,7 @@ export interface SesFoundationProps {
 
 export class SesFoundation extends Construct {
   public readonly emailIdentity: ses.EmailIdentity;
+  public readonly trackingIdentity: ses.EmailIdentity;
   public readonly configurationSet: ses.ConfigurationSet;
   public readonly eventTopic: sns.ITopic;
   public readonly deliveryStream: firehose.CfnDeliveryStream;
@@ -31,10 +32,9 @@ export class SesFoundation extends Construct {
       autoValidationThreshold: ses.AutoValidationThreshold.HIGH,
     });
 
-    const cfnConfigSet = this.configurationSet.node.defaultChild as ses.CfnConfigurationSet;
-    cfnConfigSet.trackingOptions = {
-      customRedirectDomain: `${config.trackingSubdomain}.${config.domain}`,
-    };
+    // Note: custom click-tracking domain removed because it requires a
+    // CloudFront distribution + certificate to serve HTTPS redirects. SES
+    // still tracks opens/clicks via its default domain when configured.
 
     // Domain identity with Easy DKIM 2048-bit and custom MAIL FROM
     this.emailIdentity = new ses.EmailIdentity(this, 'EmailIdentity', {
@@ -46,11 +46,11 @@ export class SesFoundation extends Construct {
     });
 
     const trackingDomain = `${config.trackingSubdomain}.${config.domain}`;
-    const trackingIdentity = new ses.EmailIdentity(this, 'TrackingIdentity', {
+    this.trackingIdentity = new ses.EmailIdentity(this, 'TrackingIdentity', {
       identity: ses.Identity.domain(trackingDomain),
       dkimIdentity: ses.DkimIdentity.easyDkim(ses.EasyDkimSigningKeyLength.RSA_2048_BIT),
     });
-    const cfnTrackingIdentity = trackingIdentity.node.defaultChild as ses.CfnEmailIdentity;
+    const cfnTrackingIdentity = this.trackingIdentity.node.defaultChild as ses.CfnEmailIdentity;
 
     new cdk.CfnOutput(this, 'TrackingDomainDkim1', {
       value: `${cfnTrackingIdentity.attrDkimDnsTokenName1} CNAME -> ${cfnTrackingIdentity.attrDkimDnsTokenValue1}`,
