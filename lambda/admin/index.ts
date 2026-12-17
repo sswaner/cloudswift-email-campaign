@@ -818,7 +818,7 @@ async function getLinkClicks(ctx: Context, tenantId: string, campaignId: string)
   const clicks: Array<Record<string, unknown>> = [];
   const contactIds = new Set<string>();
   let lastKey: Record<string, unknown> | undefined;
-  const maxClicks = 10000;
+  const maxClicks = 20000;
   do {
     const result = await docClient.send(
       new QueryCommand({
