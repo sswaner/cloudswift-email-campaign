@@ -127,8 +127,8 @@ async function recordSuppression(
     new UpdateCommand({
       TableName: ctx.suppressionTable,
       Key: { email_hash: emailHash },
-      UpdateExpression: 'SET last_at = :now, contact_id = if_not_exists(contact_id, :unknown), scope = :scope, method = :method, reason = :reason, source_campaign_id = if_not_exists(source_campaign_id, :source) ADD #count :one',
-      ExpressionAttributeNames: { '#count': 'count' },
+      UpdateExpression: 'SET last_at = :now, contact_id = if_not_exists(contact_id, :unknown), #scope = :scope, #method = :method, reason = :reason, source_campaign_id = if_not_exists(source_campaign_id, :source) ADD #count :one',
+      ExpressionAttributeNames: { '#count': 'count', '#scope': 'scope', '#method': 'method' },
       ExpressionAttributeValues: {
         ':now': now,
         ':unknown': 'unknown',
