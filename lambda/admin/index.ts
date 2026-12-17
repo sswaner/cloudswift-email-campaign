@@ -815,24 +815,35 @@ async function getLinkClicks(ctx: Context, tenantId: string, campaignId: string)
   const owned = await loadOwnedCampaign(ctx, campaignId, tenantId);
   if (!owned.ok) return owned.response;
 
-  const result = await docClient.send(
-    new QueryCommand({
-      TableName: tableName,
-      IndexName: 'by-campaign',
-      KeyConditionExpression: 'tenant_campaign = :tc',
-      ExpressionAttributeValues: { ':tc': `${tenantId}#${campaignId}` },
-      ScanIndexForward: false,
-      Limit: 500,
-    }),
-  );
-  const clicks = (result.Items || []).map((item) => ({
-    contact_id: item.contact_id,
-    path: item.path,
-    rid: item.rid,
-    ip: item.ip,
-    user_agent: item.user_agent,
-    created_at: item.created_at,
-  }));
+  const clicks: Array<Record<string, unknown>> = [];
+  let lastKey: Record<string, unknown> | undefined;
+  const maxClicks = 10000;
+  do {
+    const result = await docClient.send(
+      new QueryCommand({
+        TableName: tableName,
+        IndexName: 'by-campaign',
+        KeyConditionExpression: 'tenant_campaign = :tc',
+        ExpressionAttributeValues: { ':tc': `${tenantId}#${campaignId}` },
+        ScanIndexForward: false,
+        Limit: 1000,
+        ExclusiveStartKey: lastKey,
+      }),
+    );
+    for (const item of result.Items || []) {
+      clicks.push({
+        contact_id: item.contact_id,
+        path: item.path,
+        rid: item.rid,
+        ip: item.ip,
+        user_agent: item.user_agent,
+        created_at: item.created_at,
+      });
+      if (clicks.length >= maxClicks) break;
+    }
+    lastKey = result.LastEvaluatedKey;
+  } while (lastKey && clicks.length < maxClicks);
+
   return jsonResponse(200, { campaign_id: campaignId, count: clicks.length, clicks });
 }
 
