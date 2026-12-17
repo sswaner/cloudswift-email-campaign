@@ -816,6 +816,7 @@ async function getLinkClicks(ctx: Context, tenantId: string, campaignId: string)
   if (!owned.ok) return owned.response;
 
   const clicks: Array<Record<string, unknown>> = [];
+  const contactIds = new Set<string>();
   let lastKey: Record<string, unknown> | undefined;
   const maxClicks = 10000;
   do {
@@ -831,8 +832,10 @@ async function getLinkClicks(ctx: Context, tenantId: string, campaignId: string)
       }),
     );
     for (const item of result.Items || []) {
+      const contactId = item.contact_id as string;
+      if (contactId && contactId !== 'unknown') contactIds.add(contactId);
       clicks.push({
-        contact_id: item.contact_id,
+        contact_id: contactId,
         path: item.path,
         rid: item.rid,
         ip: item.ip,
@@ -844,7 +847,38 @@ async function getLinkClicks(ctx: Context, tenantId: string, campaignId: string)
     lastKey = result.LastEvaluatedKey;
   } while (lastKey && clicks.length < maxClicks);
 
-  return jsonResponse(200, { campaign_id: campaignId, count: clicks.length, clicks });
+  const contactMap = await loadContactNames(ctx.contactsTable, Array.from(contactIds));
+  const enrichedClicks = clicks.map((c) => {
+    const contact = contactMap.get(c.contact_id as string);
+    return { ...c, email: contact?.email, first_name: contact?.first_name, last_name: contact?.last_name };
+  });
+
+  return jsonResponse(200, { campaign_id: campaignId, count: enrichedClicks.length, clicks: enrichedClicks });
+}
+
+async function loadContactNames(contactsTable: string, contactIds: string[]): Promise<Map<string, { email?: string; first_name?: string; last_name?: string }>> {
+  const map = new Map<string, { email?: string; first_name?: string; last_name?: string }>();
+  for (let i = 0; i < contactIds.length; i += 100) {
+    const chunk = contactIds.slice(i, i + 100);
+    const result = await docClient.send(
+      new BatchGetCommand({
+        RequestItems: {
+          [contactsTable]: {
+            Keys: chunk.map((id) => ({ contact_id: id })),
+            ProjectionExpression: 'contact_id, email, first_name, last_name',
+          },
+        },
+      }),
+    );
+    for (const item of result.Responses?.[contactsTable] || []) {
+      map.set(item.contact_id as string, {
+        email: item.email as string | undefined,
+        first_name: item.first_name as string | undefined,
+        last_name: item.last_name as string | undefined,
+      });
+    }
+  }
+  return map;
 }
 
 async function queueContactEnhancement(ctx: Context, tenantId: string, contactId: string) {
