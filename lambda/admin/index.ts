@@ -740,6 +740,13 @@ async function listRecipients(
     params.ExpressionAttributeNames = { '#status': 'status' };
     params.ExpressionAttributeValues[':s'] = status;
   }
+  if (safeQuery.start_key) {
+    try {
+      params.ExclusiveStartKey = JSON.parse(Buffer.from(safeQuery.start_key, 'base64').toString('utf-8'));
+    } catch {
+      return jsonResponse(400, { error: 'Invalid start_key' });
+    }
+  }
   const result = await docClient.send(new QueryCommand(params));
   const recipients = (result.Items || []).filter((item) => {
     const owner = storedTenantId(item.tenant_id);
@@ -761,7 +768,11 @@ async function listRecipients(
     }
   }
 
-  return jsonResponse(200, { recipients, count: recipients.length });
+  const response: Record<string, unknown> = { recipients, count: recipients.length };
+  if (result.LastEvaluatedKey) {
+    response.next_key = Buffer.from(JSON.stringify(result.LastEvaluatedKey), 'utf-8').toString('base64');
+  }
+  return jsonResponse(200, response);
 }
 
 async function getContactJourney(ctx: Context, contactId: string) {
