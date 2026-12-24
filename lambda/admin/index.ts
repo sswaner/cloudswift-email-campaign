@@ -775,13 +775,55 @@ async function listRecipients(
   return jsonResponse(200, response);
 }
 
-async function getContactJourney(ctx: Context, contactId: string) {
+async function getContactJourney(ctx: Context, contactId: string, tenantId: string, campaignId?: string) {
   const contactResult = await docClient.send(
     new GetCommand({ TableName: ctx.contactsTable, Key: { contact_id: contactId } }),
   );
   if (!contactResult.Item) {
     return jsonResponse(404, { error: 'Contact not found' });
   }
+
+  let recipient: Record<string, unknown> | undefined;
+  let clicks: Array<Record<string, unknown>> = [];
+  if (campaignId) {
+    const owned = await loadOwnedCampaign(ctx, campaignId, tenantId);
+    if (!owned.ok) return owned.response;
+
+    const recipientResult = await docClient.send(
+      new QueryCommand({
+        TableName: ctx.recipientsTable,
+        IndexName: 'by-status',
+        KeyConditionExpression: 'campaign_id = :c',
+        ExpressionAttributeValues: { ':c': campaignId, ':contact': contactId },
+        FilterExpression: 'contact_id = :contact',
+      }),
+    );
+    recipient = recipientResult.Items?.find((item) => item.contact_id === contactId);
+
+    const linkClicksTable = process.env.LINK_CLICKS_TABLE;
+    if (linkClicksTable) {
+      const clickResult = await docClient.send(
+        new QueryCommand({
+          TableName: linkClicksTable,
+          IndexName: 'by-campaign',
+          KeyConditionExpression: 'tenant_campaign = :tc',
+          ExpressionAttributeValues: { ':tc': `${tenantId}#${campaignId}`, ':contact': contactId },
+          FilterExpression: 'contact_id = :contact',
+          ScanIndexForward: false,
+        }),
+      );
+      clicks = (clickResult.Items || [])
+        .filter((item) => item.contact_id === contactId)
+        .map((item) => ({
+          path: item.path,
+          rid: item.rid,
+          ip: item.ip,
+          user_agent: item.user_agent,
+          created_at: item.created_at,
+        }));
+    }
+  }
+
   const emailHash = contactResult.Item.email_hash as string | undefined;
   const eventsResult = emailHash
     ? await docClient.send(
@@ -792,7 +834,7 @@ async function getContactJourney(ctx: Context, contactId: string) {
         }),
       )
     : { Items: [] };
-  return jsonResponse(200, { contact: contactResult.Item, events: eventsResult.Items || [] });
+  return jsonResponse(200, { contact: contactResult.Item, events: eventsResult.Items || [], recipient, clicks });
 }
 
 async function getCampaignMetrics(ctx: Context, campaignId: string, tenantId: string) {
@@ -1366,7 +1408,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     if (path.match(/^\/campaigns\/[^/]+\/enhancements$/) && method === 'GET') return await getCampaignEnhancements(ctx, tenantId, path.split('/')[2]);
     if (path.match(/^\/contacts\/[^/]+\/enhancement$/) && method === 'POST') return await queueContactEnhancement(ctx, tenantId, path.split('/')[2]);
     if (path.match(/^\/contacts\/[^/]+\/enhancement$/) && method === 'GET') return await getContactEnhancement(ctx, tenantId, path.split('/')[2]);
-    if (path.match(/^\/contacts\/[^/]+$/) && method === 'GET') return await getContactJourney(ctx, path.split('/')[2]);
+    if (path.match(/^\/contacts\/[^/]+$/) && method === 'GET') {
+      const contactCampaignId = typeof query.campaign_id === 'string' && query.campaign_id ? query.campaign_id : undefined;
+      return await getContactJourney(ctx, path.split('/')[2], tenantId, contactCampaignId);
+    }
 
     return jsonResponse(404, { error: 'Not found' });
   } catch (err) {
