@@ -56,6 +56,30 @@ function jsonResponse(statusCode: number, body: unknown): APIGatewayProxyResultV
   };
 }
 
+const CLICK_SESSION_GAP_MS = 5000;
+
+function dedupeClickSessions<T extends { contact_id?: string; created_at?: string }>(clicks: T[]): T[] {
+  const sorted = [...clicks].sort((a, b) => {
+    const cida = a.contact_id || '';
+    const cidb = b.contact_id || '';
+    if (cida !== cidb) return cida.localeCompare(cidb);
+    return (a.created_at || '').localeCompare(b.created_at || '');
+  });
+  const result: T[] = [];
+  let lastContact = '';
+  let lastTime = 0;
+  for (const click of sorted) {
+    const cid = click.contact_id || '';
+    const time = new Date(click.created_at || 0).getTime();
+    if (cid !== lastContact || Number.isNaN(time) || time - lastTime > CLICK_SESSION_GAP_MS) {
+      result.push(click);
+      lastContact = cid;
+      lastTime = time;
+    }
+  }
+  return result;
+}
+
 let cachedKey: string | undefined;
 let cacheTime = 0;
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -827,6 +851,7 @@ async function getContactJourney(ctx: Context, contactId: string, tenantId: stri
         }
         clickLastKey = clickResult.LastEvaluatedKey as Record<string, unknown> | undefined;
       } while (clickLastKey);
+      clicks = dedupeClickSessions(clicks);
     }
   }
 
@@ -908,7 +933,6 @@ async function getLinkClicks(ctx: Context, tenantId: string, campaignId: string)
     );
     for (const item of result.Items || []) {
       const contactId = item.contact_id as string;
-      if (contactId && contactId !== 'unknown') contactIds.add(contactId);
       clicks.push({
         contact_id: contactId,
         path: item.path,
@@ -922,8 +946,14 @@ async function getLinkClicks(ctx: Context, tenantId: string, campaignId: string)
     lastKey = result.LastEvaluatedKey;
   } while (lastKey && clicks.length < maxClicks);
 
+  const dedupedClicks = dedupeClickSessions(clicks);
+  for (const c of dedupedClicks) {
+    const contactId = c.contact_id as string;
+    if (contactId && contactId !== 'unknown') contactIds.add(contactId);
+  }
+
   const contactMap = await loadContactNames(ctx.contactsTable, Array.from(contactIds));
-  const enrichedClicks = clicks.map((c) => {
+  const enrichedClicks = dedupedClicks.map((c) => {
     const contact = contactMap.get(c.contact_id as string);
     return { ...c, email: contact?.email, first_name: contact?.first_name, last_name: contact?.last_name };
   });
