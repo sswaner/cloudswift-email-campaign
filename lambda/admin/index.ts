@@ -837,24 +837,40 @@ async function getContactJourney(ctx: Context, contactId: string, tenantId: stri
   return jsonResponse(200, { contact: contactResult.Item, events: eventsResult.Items || [], recipient, clicks });
 }
 
+async function countStatus(
+  tableName: string,
+  campaignId: string,
+  status: string,
+  tenantId: string,
+): Promise<number> {
+  let total = 0;
+  let lastKey: Record<string, unknown> | undefined;
+  do {
+    const result = await docClient.send(
+      new QueryCommand({
+        TableName: tableName,
+        IndexName: 'by-status',
+        KeyConditionExpression: 'campaign_id = :c AND #status = :s',
+        FilterExpression: 'attribute_not_exists(tenant_id) OR tenant_id = :tenant',
+        ExpressionAttributeNames: { '#status': 'status' },
+        ExpressionAttributeValues: { ':c': campaignId, ':s': status, ':tenant': tenantId },
+        Select: 'COUNT',
+        ExclusiveStartKey: lastKey,
+      }),
+    );
+    total += result.Count || 0;
+    lastKey = result.LastEvaluatedKey as Record<string, unknown> | undefined;
+  } while (lastKey);
+  return total;
+}
+
 async function getCampaignMetrics(ctx: Context, campaignId: string, tenantId: string) {
   // Count by status using by-status GSI. Filter keeps a mis-stamped row out of the totals.
   const statuses = ['QUEUED', 'SENT', 'DELIVERED', 'BOUNCED', 'BOUNCE_TEMP', 'COMPLAINED', 'UNSUBSCRIBED'];
   const counts: Record<string, number> = {};
   await Promise.all(
     statuses.map(async (status) => {
-      const result = await docClient.send(
-        new QueryCommand({
-          TableName: ctx.recipientsTable,
-          IndexName: 'by-status',
-          KeyConditionExpression: 'campaign_id = :c AND #status = :s',
-          FilterExpression: 'attribute_not_exists(tenant_id) OR tenant_id = :tenant',
-          ExpressionAttributeNames: { '#status': 'status' },
-          ExpressionAttributeValues: { ':c': campaignId, ':s': status, ':tenant': tenantId },
-          Select: 'COUNT',
-        }),
-      );
-      counts[status] = result.Count || 0;
+      counts[status] = await countStatus(ctx.recipientsTable, campaignId, status, tenantId);
     }),
   );
   return counts;
