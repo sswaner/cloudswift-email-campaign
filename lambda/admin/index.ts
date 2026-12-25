@@ -802,25 +802,31 @@ async function getContactJourney(ctx: Context, contactId: string, tenantId: stri
 
     const linkClicksTable = process.env.LINK_CLICKS_TABLE;
     if (linkClicksTable) {
-      const clickResult = await docClient.send(
-        new QueryCommand({
-          TableName: linkClicksTable,
-          IndexName: 'by-campaign',
-          KeyConditionExpression: 'tenant_campaign = :tc',
-          ExpressionAttributeValues: { ':tc': `${tenantId}#${campaignId}`, ':contact': contactId },
-          FilterExpression: 'contact_id = :contact',
-          ScanIndexForward: false,
-        }),
-      );
-      clicks = (clickResult.Items || [])
-        .filter((item) => item.contact_id === contactId)
-        .map((item) => ({
-          path: item.path,
-          rid: item.rid,
-          ip: item.ip,
-          user_agent: item.user_agent,
-          created_at: item.created_at,
-        }));
+      let clickLastKey: Record<string, unknown> | undefined;
+      do {
+        const clickResult = await docClient.send(
+          new QueryCommand({
+            TableName: linkClicksTable,
+            IndexName: 'by-campaign',
+            KeyConditionExpression: 'tenant_campaign = :tc',
+            ExpressionAttributeValues: { ':tc': `${tenantId}#${campaignId}`, ':contact': contactId },
+            FilterExpression: 'contact_id = :contact',
+            ScanIndexForward: false,
+            ExclusiveStartKey: clickLastKey,
+          }),
+        );
+        for (const item of clickResult.Items || []) {
+          if (item.contact_id !== contactId) continue;
+          clicks.push({
+            path: item.path,
+            rid: item.rid,
+            ip: item.ip,
+            user_agent: item.user_agent,
+            created_at: item.created_at,
+          });
+        }
+        clickLastKey = clickResult.LastEvaluatedKey as Record<string, unknown> | undefined;
+      } while (clickLastKey);
     }
   }
 
